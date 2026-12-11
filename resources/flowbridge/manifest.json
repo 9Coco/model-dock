@@ -32,13 +32,13 @@
       "source": "termux/README.md",
       "path": "termux/README.md",
       "upstreamSha256": "e49cc32aa3f09f908fba65abde2c54cc5d925fb5fdf30b7e4127f45c6af1b05d",
-      "sha256": "26f76c136fe861b9d2d3133812bd0bd8bd45ad6a6085d546b13ad961866a65ec"
+      "sha256": "c9e9eb0191b71695a06fb13de9570d8e1485fc2942d68f7a35bb83f92a51819b"
     },
     {
       "source": "termux/termux-hotspot-proxy.sh",
       "path": "termux/termux-hotspot-proxy.sh",
       "upstreamSha256": "26dc871c4dd55362cf5a361f9bb49e6f0d2b394e1e7c019f74129fcf70cb4853",
-      "sha256": "9f4ae4528e101aa25822bcd749aa5bedce4aeac7bb21c024e5242480b75392ff"
+      "sha256": "1d952d372d13c4503ae855564ad8f8349ef3c69e6fdea501e30e62b629b8193e"
     },
     {
       "source": "tools/fetch_tun_core.py",
@@ -289,13 +289,13 @@
       "source": "termux/src/install-suffix.sh",
       "path": "termux/src/install-suffix.sh",
       "upstreamSha256": "a3c4b0ecafd021a8af060bae2f39bcff785da29a2071497d99915f35d0055598",
-      "sha256": "dfe2cafc50f63128f41e9a428e2830fec3890d8cbb418e41ffa01cfe23b65c19"
+      "sha256": "9749e1be2476607aced5ad3613e476767163ac1bfb39b95b159e8758fc4642f1"
     },
     {
       "source": "termux/src/address.py",
       "path": "termux/src/address.py",
       "upstreamSha256": "380f6e94288c6ed8556953dd5f3edf1557c2b2c79cfb4982b6222c922a44e811",
-      "sha256": "50a651f533027d72cdb09643456552b733a4af10a52315b372e41d955a909342"
+      "sha256": "eff007c5a7d09be8351dd72bd5bc2c7bc7026b0c2f8f6bd5001e376444419e4e"
     },
     {
       "source": "termux/src/monitor.py",
@@ -307,7 +307,7 @@
       "source": "termux/src/proxy.sh",
       "path": "termux/src/proxy.sh",
       "upstreamSha256": "2e23ce2977334c12ec44f6cd97f4f3875f686903ff8979066bf1887461288ef1",
-      "sha256": "a4c39f6fc92f4c6eeb8456f9bcd998b5f265852bb4c9b2ba7af69c524d2f1497"
+      "sha256": "ffe95d1a1cd79b0f162d94f936ed2ff70915e8db8358951377d8618c7c69ae9b"
     },
     {
       "source": "tools/build_termux.py",
@@ -319,7 +319,7 @@
       "source": "tools/test_termux_proxy.py",
       "path": "tools/test_termux_proxy.py",
       "upstreamSha256": "adca25eec36c7a5350d0c18ed6192c829dedde6a727fd1d8d3577c3ecb89e58c",
-      "sha256": "66e3ba381cbdecd84e2c812b203afaba729719540c7a6c3b08eba836379d37a5"
+      "sha256": "29f26fcc75f6f2824a932cf322f35ab26110ca306cd590139f91a7111f7680b0"
     },
     {
       "source": "tools/test_tun_namespace.py",
@@ -331,7 +331,7 @@
       "source": "termux/验证记录.txt",
       "path": "termux/验证记录.txt",
       "upstreamSha256": "afd8a0c0e38f2c41ee5c97124ce962ec5a09a785af2983ca8b248baa268417cf",
-      "sha256": "afd8a0c0e38f2c41ee5c97124ce962ec5a09a785af2983ca8b248baa268417cf"
+      "sha256": "d70cf50c5a6c8f04391a9d4400503e60d2a3aa4bf85c8d0be942d310e92e86f1"
     }
   ],
   "integrationSources": [

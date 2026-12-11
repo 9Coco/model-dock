@@ -1,6 +1,18 @@
 # ModelDock 手机热点代理
 
-电脑连接手机热点后，手机在 **同一端口**提供 HTTP 与标准 SOCKS5 TCP/UDP 代理。在电脑的 ModelDock 中选择 **“网络接管 → 全局流量”**，普通 TCP/UDP 应用无需逐个配置代理。手机 VPN 和热点仍须开启，VPN 须允许 Termux 使用对应 TCP/UDP 出口。
+手机热点可单独分享 HTTP 代理，也可在同一端口提供 HTTP 与 SOCKS5。两种模式都使用 Termux 的网络出口。电脑连接手机热点后，可运行 `hotspot-proxy connections` 查看代理地址。
+
+## 使用 HTTP 分享
+
+在手机的 Termux 中执行：
+
+```bash
+hotspot-proxy restart http
+```
+
+电脑在 ModelDock「网络接管」中选择「HTTP 代理」，或在 Thunderbird 中选择「手动配置代理」，把手机地址和端口填入 HTTP 和 HTTPS 代理栏。HTTPS 和邮件客户端通过 HTTP CONNECT 建立 TCP 隧道，收信还需要手机的出口能连接邮件服务器的 993 端口。
+
+切换会短暂重启手机上的代理。若电脑正在使用 ModelDock「全局流量」，请先准备切换电脑连接模式。脚本保留代理端口，重启和自动启动会继续使用已选模式。要恢复支持全局流量的混合模式，执行 `hotspot-proxy restart mixed`。首次安装和旧配置升级默认沿用混合模式。
 
 ## 安装或从旧版更新
 
@@ -12,7 +24,7 @@ termux-setup-storage
 bash ~/storage/downloads/termux-hotspot-proxy.sh
 ```
 
-旧版仅 HTTP 的脚本必须更新。默认安装完成后只重启本脚本管理的 GOST，以应用新服务；保留已有代理端口、保存的手机 IP、自启动开关及其他设置，不结束其他程序。
+默认安装完成后只重启本脚本管理的 GOST，以应用新服务；保留已有代理端口、保存的手机 IP、自启动开关及其他设置，不结束其他程序。
 
 新安装默认端口 **38473**，监控接口为手机本机 `127.0.0.1:19090`。已有配置保留端口，可用 `--port` 显式覆盖，例如：
 
@@ -62,11 +74,11 @@ hotspot-proxy set-ip 10.15.60.93
 hotspot-proxy set-ip auto
 ```
 
-示例 IP 不保证当前可用。HTTP 与 SOCKS5 共用同一地址端口；全局模式需要 SOCKS5 TCP 与 UDP，旧 HTTP-only 服务不会被当作全局能力已就绪。
+示例地址以当前热点实际显示为准。ModelDock「全局流量」依赖混合模式提供的 SOCKS5 TCP 与 UDP。
 
 ## 电脑使用
 
-打开 ModelDock 侧栏的“网络接管”，选择“全局流量”，填写手机 IP 与代理端口，然后点击“连接”。Linux 请使用 ModelDock 的 deb 版并在首次连接时完成系统授权，Windows 请以管理员身份运行。启用前会验证 TCP 及经手机中继的 UDP DNS 往返，失败时检查脚本版本、VPN UDP策略、热点及动态 UDP relay 端口是否被系统阻挡。
+手机处于混合模式时，打开 ModelDock 侧栏的“网络接管”，选择“全局流量”，填写手机 IP 与代理端口，然后点击“连接”。Linux 请使用 ModelDock 的 deb 版并在首次连接时完成系统授权，Windows 请以管理员身份运行。启用前会验证 TCP 及经手机中继的 UDP DNS 往返，失败时检查脚本版本、VPN UDP策略、热点及动态 UDP relay 端口是否被系统阻挡。
 
 HTTP 模式可使用同一端口。在 ModelDock 侧栏的“网络接管”选择“HTTP 代理”，遵循系统代理设置的应用会通过手机连接。
 
@@ -82,4 +94,4 @@ HTTP 模式可使用同一端口。在 ModelDock 侧栏的“网络接管”选�
 
 代理未设置电脑 IP 白名单或认证；能访问手机该端口的设备可以使用服务，沿用原有本地热点用途。统计接口只监听手机回环，管理API只在私有Unix socket，不对热点公开。
 
-真实 GOST3.3.0 的 HTTP、SOCKS TCP/UDP、混合计数及 Linux 内核互通已在本机回环/隔离网络验证；未在真实 Android 手机升级并验证 VPN UDP出口、锁屏保活、热点重开或省电策略。手机脚本的测试范围见随附的 [验证记录](验证记录.txt)。
+Linux GOST 3.3.0 已验证 HTTP、SOCKS TCP/UDP、混合计数以及模式切换。Android GOST 3.3.3 已在手机热点实测 HTTP 分享和 HTTPS CONNECT。详细结果见[验证记录](验证记录.txt)。

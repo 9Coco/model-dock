@@ -68,6 +68,7 @@ APP_DIR=${HOTSPOT_PROXY_ROOT:-"$HOME/.local/share/termux-hotspot-proxy"}
 CONFIG_DIR="$APP_DIR/config"
 STATE_DIR="$APP_DIR/state"
 SETTINGS="$CONFIG_DIR/settings.conf"
+PROTOCOL_FILE="$CONFIG_DIR/protocol"
 GOST_CONFIG="$CONFIG_DIR/gost.yaml"
 PID_FILE="$STATE_DIR/gost.pid"
 LOG_FILE="$STATE_DIR/gost.log"
@@ -113,6 +114,14 @@ load_settings() {
         return 1
     fi
     [[ "$WAKE_LOCK" == 0 || "$WAKE_LOCK" == 1 ]] || return 1
+    PROTOCOL=mixed
+    if [[ -e "$PROTOCOL_FILE" ]]; then
+        PROTOCOL=$(cat "$PROTOCOL_FILE") || return 1
+        case "$PROTOCOL" in
+            http|mixed) ;;
+            *) echo "代理协议设置无效：$PROTOCOL_FILE（可选 http 或 mixed）。" >&2; return 1 ;;
+        esac
+    fi
 }
 
 dependencies() {
@@ -147,9 +156,10 @@ PY
 }
 
 ready() {
-    "$PYTHON" - "$PROXY_PORT" "$METRICS_PORT" <<'PY'
-import socket, sys, urllib.request
-try:
+    "$PYTHON" - "$PROXY_PORT" "$METRICS_PORT" "$PROTOCOL" <<'PY'
+import http.client, socket, sys, urllib.request
+
+def check_socks():
     def exact(conn, size):
         data = b''
         while len(data) < size:
@@ -176,11 +186,28 @@ try:
         bound = exact(conn, address_size + 2)
         if int.from_bytes(bound[-2:], 'big') == 0:
             raise ValueError('invalid SOCKS5 UDP relay port')
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(f'http://127.0.0.1:{sys.argv[2]}/metrics', timeout=.4) as reply:
-        if reply.status != 200 or b'gost_services' not in reply.read(2_000_000):
-            raise ValueError('not GOST metrics')
-except (OSError, ValueError):
+def check_metrics(reply):
+    if reply.status != 200 or b'gost_services' not in reply.read(2_000_000):
+        raise ValueError('not GOST metrics')
+
+try:
+    if sys.argv[3] == 'http':
+        # Tunnel to our own metrics endpoint. This probes CONNECT and payload
+        # forwarding without using mobile data or a remote test server.
+        client = http.client.HTTPConnection('127.0.0.1', int(sys.argv[1]), timeout=.4)
+        try:
+            client.set_tunnel('127.0.0.1', int(sys.argv[2]))
+            client.request('GET', '/metrics')
+            with client.getresponse() as reply:
+                check_metrics(reply)
+        finally:
+            client.close()
+    else:
+        check_socks()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f'http://127.0.0.1:{sys.argv[2]}/metrics', timeout=.4) as reply:
+            check_metrics(reply)
+except (OSError, ValueError, http.client.HTTPException):
     sys.exit(1)
 PY
 }
@@ -240,22 +267,27 @@ PYSOCKET
 }
 
 write_config() {
-    local api_addr
+    local api_addr handler
     api_addr=$("$PYTHON" - "$API_SOCKET" <<'PYAPI'
 import json, sys
 print(json.dumps('unix://' + sys.argv[1]))
 PYAPI
 )
+    if [[ "$PROTOCOL" == http ]]; then
+        handler='type: http'
+    else
+        handler='type: auto
+      metadata:
+        udp: true
+        udpBufferSize: 65535
+        notls: true'
+    fi
     cat > "$GOST_CONFIG" <<EOF
 services:
   - name: $SERVICE
     addr: "0.0.0.0:$PROXY_PORT"
     handler:
-      type: auto
-      metadata:
-        udp: true
-        udpBufferSize: 65535
-        notls: true
+      $handler
     listener:
       type: tcp
     metadata:
@@ -272,7 +304,7 @@ EOF
 }
 
 addresses() {
-    local args=(--port "$PROXY_PORT")
+    local args=(--port "$PROXY_PORT" --protocol "$PROTOCOL")
     if [[ -s "$CONFIG_DIR/phone-ip" ]]; then
         args+=(--manual "$(cat "$CONFIG_DIR/phone-ip")")
     fi
@@ -282,7 +314,11 @@ addresses() {
 banner() {
     echo
     addresses --connections
-    echo '电脑打开 ModelDock 侧栏的“网络接管”，选择“全局流量”即可代理 TCP、UDP 和 DNS。'
+    if [[ "$PROTOCOL" == http ]]; then
+        echo '在 ModelDock 侧栏的“网络接管”选择“HTTP 代理”，或在应用中填写上面的 HTTP 代理地址。'
+    else
+        echo '电脑打开 ModelDock 侧栏的“网络接管”，选择“全局流量”即可代理 TCP、UDP 和 DNS。'
+    fi
     echo '实时上传 / 下载：hotspot-proxy monitor'
     echo '重新查看地址：hotspot-proxy info'
     echo '停止代理：hotspot-proxy stop'
@@ -310,7 +346,7 @@ start_locked() {
             echo "代理已在运行（PID $pid），不重复启动。"
             return 0
         fi
-        echo "已有受管理进程（PID $pid），但 SOCKS5 UDP 或统计接口尚未就绪（旧版 HTTP-only 服务也会出现此提示）。请执行 hotspot-proxy logs 查看原因，再执行 hotspot-proxy restart。" >&2
+        echo "已有受管理进程（PID $pid），代理协议 $PROTOCOL 的就绪检查失败。请执行 hotspot-proxy logs 查看原因。" >&2
         return 1
     fi
     rm -f "$PID_FILE"
@@ -321,8 +357,8 @@ start_locked() {
         return 1
     fi
     prepare_api_socket || return 1
-    write_config
-    printf '%s\n' "$version" > "$VERSION_FILE"
+    write_config || return 1
+    printf '%s\n' "$version" > "$VERSION_FILE" || return 1
     if [[ -f "$LOG_FILE" ]] && [[ $(wc -c < "$LOG_FILE") -gt 1048576 ]]; then
         mv -f "$LOG_FILE" "$LOG_FILE.previous"
     fi
@@ -344,6 +380,7 @@ start_locked() {
         sleep .2
     done
     echo '启动检查未通过；请执行 hotspot-proxy logs 查看日志。' >&2
+    stop_locked || return 1
     return 1
 }
 
@@ -373,10 +410,43 @@ with_lock() {
         echo '另一个会话正在操作代理，请稍后重试。' >&2
         return 1
     fi
+    if [[ "$1" != stop_locked ]]; then
+        load_settings || return 1
+    fi
     "$@"
 }
 
-restart_locked() { stop_locked && start_locked; }
+save_protocol() {
+    local temporary
+    temporary=$(mktemp "$CONFIG_DIR/.protocol.XXXXXX") || return 1
+    if printf '%s\n' "$1" > "$temporary" && mv -f "$temporary" "$PROTOCOL_FILE"; then
+        return 0
+    fi
+    rm -f "$temporary"
+    return 1
+}
+
+restart_locked() {
+    local previous=$PROTOCOL requested=${1:-$PROTOCOL} was_running=0
+    if [[ "$requested" == "$previous" ]]; then
+        stop_locked && start_locked
+        return
+    fi
+    if owned_pid >/dev/null; then was_running=1; fi
+    stop_locked || return 1
+    PROTOCOL=$requested
+    # Commit the selection only after the new listener passes its own probe.
+    if start_locked && save_protocol "$requested"; then
+        return 0
+    fi
+    echo "切换为 $requested 失败，正在恢复 $previous 模式。" >&2
+    stop_locked || return 1
+    PROTOCOL=$previous
+    if [[ "$was_running" == 1 ]]; then
+        start_locked || { echo '原代理未能重新启动，请检查 hotspot-proxy logs。' >&2; return 1; }
+    fi
+    return 1
+}
 
 set_port_locked() {
     local requested=$1
@@ -418,6 +488,8 @@ hotspot-proxy connections     仅显示当前 SSH 和热点代理地址，供登
 hotspot-proxy monitor         每秒显示电脑上传 / 下载；Ctrl+C 只退出监控
 hotspot-proxy stop            停止本脚本启动的代理
 hotspot-proxy restart         重启代理并重新读取配置
+hotspot-proxy restart http    切换为 HTTP 分享，支持 HTTPS CONNECT
+hotspot-proxy restart mixed   切换为 HTTP 与 SOCKS5 TCP/UDP 共用端口
 hotspot-proxy logs            查看最近的运行日志
 hotspot-proxy set-ip IP       保存从电脑查到的手机热点网关 IP，仅用于显示
 hotspot-proxy set-ip auto     恢复自动查找候选地址
@@ -431,13 +503,19 @@ EOF
 main() {
     local command=${1:-start} pid
     shift || true
-    load_settings
+    case "$command" in
+        start|restart|auto|stop|set-port) ;;  # Mutating commands read settings under the lock.
+        *) load_settings || return 1 ;;
+    esac
     case "$command" in
         start|restart|auto)
             if [[ "$command" == auto && -e "$DISABLED_FILE" ]]; then return 0; fi
             dependencies || return 1
             if [[ "$command" == restart ]]; then
-                with_lock restart_locked || return 1
+                if (( $# > 1 )) || { (( $# == 1 )) && [[ "$1" != http && "$1" != mixed ]]; }; then
+                    usage >&2; return 1
+                fi
+                with_lock restart_locked "$@" || return 1
             else
                 with_lock start_locked || return 1
             fi
@@ -1048,7 +1126,11 @@ def ssh_destination():
     return None, 8022
 
 
-def print_connections(items, port, manual):
+def protocol_label(protocol):
+    return "HTTP" if protocol == "http" else "HTTP / SOCKS5 共用"
+
+
+def print_connections(items, port, manual, protocol="mixed"):
     gateway = hotspot_address(items, manual)
     # On the tested phone both Android and Windows clients could reach vgate0,
     # while only the Windows client could use the Wi-Fi gateway as its proxy.
@@ -1074,21 +1156,23 @@ def print_connections(items, port, manual):
             print("  手机连上 Wi-Fi 或开启热点后，执行 hotspot-proxy info 查看地址。")
 
     print("\n【2. 电脑或安卓设备连手机热点，通过手机代理上网】")
+    label = protocol_label(protocol)
     if vgate:
-        print(f"  安卓和电脑连上本手机热点后，代理优先填：{vgate}:{port}（HTTP / SOCKS5 共用）")
+        print(f"  安卓和电脑连上本手机热点后，代理优先填：{vgate}:{port}（{label}）")
         print("  安卓 Wi-Fi 选“手动代理”，将上面的 IP 和端口分开填写。")
     else:
         print("  当前未读到明确的 vgate0 地址。安卓设备连上热点后，可执行 hotspot-proxy info 再查看。")
     if gateway and gateway != vgate:
-        label = "电脑备用" if vgate else "电脑连上本手机热点后"
-        print(f"  {label}，代理可填热点网关：{gateway}:{port}（HTTP / SOCKS5 共用）")
+        client = "电脑备用" if vgate else "电脑连上本手机热点后"
+        print(f"  {client}，代理可填热点网关：{gateway}:{port}（{label}）")
     if not gateway:
-        print(f"  电脑连上热点后，可运行 ipconfig 查看无线网卡的 IPv4 默认网关，代理端口填 {port}（HTTP / SOCKS5 共用）。")
+        print(f"  电脑连上热点后，可运行 ipconfig 查看无线网卡的 IPv4 默认网关，代理端口填 {port}（{label}）。")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=38473)
+    parser.add_argument("--protocol", choices=("http", "mixed"), default="mixed")
     parser.add_argument("--manual", metavar="IP", help="手动指定电脑热点连接中显示的手机 IPv4 网关")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true", help="输出结构化结果")
@@ -1100,7 +1184,7 @@ def main(argv=None):
         parser.error("--manual 应填写手机的可连接 IPv4 地址，不能填 0.0.0.0 或回环地址")
     if args.connections:
         items, _, _ = discover()
-        print_connections(items, args.port, args.manual)
+        print_connections(items, args.port, args.manual, args.protocol)
         return 0
     if args.manual is not None:
         items = [{"interface": "", "address": str(ipaddress.IPv4Address(args.manual)), "kind": "manual", "priority": -1}]
@@ -1124,7 +1208,7 @@ def main(argv=None):
     else:
         labels = {"manual": "手动设置", "hotspot": "热点接口候选", "wireless": "无线接口候选", "other": "其他接口候选"}
         if items:
-            print("已保存的手机代理地址（请从电脑确认当前仍可用）：" if args.manual is not None else "手机 HTTP / SOCKS5 共用代理地址候选（脚本尚未从电脑验证）：")
+            print("已保存的手机代理地址（请从电脑确认当前仍可用）：" if args.manual is not None else f"手机 {protocol_label(args.protocol)}代理地址候选（脚本尚未从电脑验证）：")
             for item in items:
                 interface = f"，{item['interface']}" if item["interface"] else ""
                 print(f"  {item['proxy_url']}  （{labels[item['kind']]}{interface}）")
@@ -1143,7 +1227,19 @@ __HOTSPOT_PROXY_ADDRESS_PY__
 cat > "$DESTINATION/README.md" <<'__HOTSPOT_PROXY_README_MD__'
 # ModelDock 手机热点代理
 
-电脑连接手机热点后，手机在 **同一端口**提供 HTTP 与标准 SOCKS5 TCP/UDP 代理。在电脑的 ModelDock 中选择 **“网络接管 → 全局流量”**，普通 TCP/UDP 应用无需逐个配置代理。手机 VPN 和热点仍须开启，VPN 须允许 Termux 使用对应 TCP/UDP 出口。
+手机热点可单独分享 HTTP 代理，也可在同一端口提供 HTTP 与 SOCKS5。两种模式都使用 Termux 的网络出口。电脑连接手机热点后，可运行 `hotspot-proxy connections` 查看代理地址。
+
+## 使用 HTTP 分享
+
+在手机的 Termux 中执行：
+
+```bash
+hotspot-proxy restart http
+```
+
+电脑在 ModelDock「网络接管」中选择「HTTP 代理」，或在 Thunderbird 中选择「手动配置代理」，把手机地址和端口填入 HTTP 和 HTTPS 代理栏。HTTPS 和邮件客户端通过 HTTP CONNECT 建立 TCP 隧道，收信还需要手机的出口能连接邮件服务器的 993 端口。
+
+切换会短暂重启手机上的代理。若电脑正在使用 ModelDock「全局流量」，请先准备切换电脑连接模式。脚本保留代理端口，重启和自动启动会继续使用已选模式。要恢复支持全局流量的混合模式，执行 `hotspot-proxy restart mixed`。首次安装和旧配置升级默认沿用混合模式。
 
 ## 安装或从旧版更新
 
@@ -1155,7 +1251,7 @@ termux-setup-storage
 bash ~/storage/downloads/termux-hotspot-proxy.sh
 ```
 
-旧版仅 HTTP 的脚本必须更新。默认安装完成后只重启本脚本管理的 GOST，以应用新服务；保留已有代理端口、保存的手机 IP、自启动开关及其他设置，不结束其他程序。
+默认安装完成后只重启本脚本管理的 GOST，以应用新服务；保留已有代理端口、保存的手机 IP、自启动开关及其他设置，不结束其他程序。
 
 新安装默认端口 **38473**，监控接口为手机本机 `127.0.0.1:19090`。已有配置保留端口，可用 `--port` 显式覆盖，例如：
 
@@ -1205,11 +1301,11 @@ hotspot-proxy set-ip 10.15.60.93
 hotspot-proxy set-ip auto
 ```
 
-示例 IP 不保证当前可用。HTTP 与 SOCKS5 共用同一地址端口；全局模式需要 SOCKS5 TCP 与 UDP，旧 HTTP-only 服务不会被当作全局能力已就绪。
+示例地址以当前热点实际显示为准。ModelDock「全局流量」依赖混合模式提供的 SOCKS5 TCP 与 UDP。
 
 ## 电脑使用
 
-打开 ModelDock 侧栏的“网络接管”，选择“全局流量”，填写手机 IP 与代理端口，然后点击“连接”。Linux 请使用 ModelDock 的 deb 版并在首次连接时完成系统授权，Windows 请以管理员身份运行。启用前会验证 TCP 及经手机中继的 UDP DNS 往返，失败时检查脚本版本、VPN UDP策略、热点及动态 UDP relay 端口是否被系统阻挡。
+手机处于混合模式时，打开 ModelDock 侧栏的“网络接管”，选择“全局流量”，填写手机 IP 与代理端口，然后点击“连接”。Linux 请使用 ModelDock 的 deb 版并在首次连接时完成系统授权，Windows 请以管理员身份运行。启用前会验证 TCP 及经手机中继的 UDP DNS 往返，失败时检查脚本版本、VPN UDP策略、热点及动态 UDP relay 端口是否被系统阻挡。
 
 HTTP 模式可使用同一端口。在 ModelDock 侧栏的“网络接管”选择“HTTP 代理”，遵循系统代理设置的应用会通过手机连接。
 
@@ -1225,7 +1321,7 @@ HTTP 模式可使用同一端口。在 ModelDock 侧栏的“网络接管”选�
 
 代理未设置电脑 IP 白名单或认证；能访问手机该端口的设备可以使用服务，沿用原有本地热点用途。统计接口只监听手机回环，管理API只在私有Unix socket，不对热点公开。
 
-真实 GOST3.3.0 的 HTTP、SOCKS TCP/UDP、混合计数及 Linux 内核互通已在本机回环/隔离网络验证；未在真实 Android 手机升级并验证 VPN UDP出口、锁屏保活、热点重开或省电策略。手机脚本的测试范围见随附的 [验证记录](验证记录.txt)。
+Linux GOST 3.3.0 已验证 HTTP、SOCKS TCP/UDP、混合计数以及模式切换。Android GOST 3.3.3 已在手机热点实测 HTTP 分享和 HTTPS CONNECT。详细结果见[验证记录](验证记录.txt)。
 __HOTSPOT_PROXY_README_MD__
 
 cat > "$DESTINATION/验证记录.txt" <<'__HOTSPOT_PROXY_验证记录_TXT__'
@@ -1280,6 +1376,10 @@ GOST 版本：gost v3.3.0 (go1.26.7 linux/amd64)
 - 锁屏、省电、系统结束 Termux、重启手机后的生命周期。
 
 此前用户已验证的是 Tinyproxy 路线；新 GOST 路线仍须在手机上执行安装后验证。
+
+2026-12-11 HTTP 分享模式验证
+Linux GOST 3.3.0 验证 HTTP GET、CONNECT 双向传输、拒绝 SOCKS5 握手、重启保留协议及切回混合模式。
+Android Termux GOST 3.3.3 使用独立临时端口运行同一份脚本。电脑经手机热点通过 HTTP CONNECT 访问 Google 登录站点，TLS 1.3 握手成功；当次 Gmail 与 Outlook 的 IMAP 993 均未建立会话。临时实例停止后复核原代理进程仍在运行。
 __HOTSPOT_PROXY_验证记录_TXT__
 
 if [[ -n "$EXTRACT_DIR" ]]; then
@@ -1380,15 +1480,14 @@ echo
 echo '安装完成。以后新建 Termux 交互会话时会启动代理并打印地址、监控命令。'
 echo '已有会话从后台切回前台不会重新执行 shell 启动文件，可手动执行 hotspot-proxy start。'
 echo '新安装默认端口 38473；重装保留已有端口，可用 --port 显式修改。'
-echo '手机的同一端口支持 HTTP 和 SOCKS5 TCP/UDP。电脑可在 ModelDock 侧栏的“网络接管”选择“HTTP 代理”或“全局流量”。'
+echo '使用 HTTP 分享：hotspot-proxy restart http。需要 ModelDock 全局流量时执行 hotspot-proxy restart mixed。'
 echo '更新只重启本脚本管理的代理，不会结束其他程序；原端口、手动 IP 和自启动开关均保留。'
 if [[ "$NO_START" == 0 ]]; then
-    # Restart our managed process so a running old HTTP-only configuration is
-    # replaced by the new shared HTTP/SOCKS5 TCP+UDP service.
+    # Reload the installed code using the saved sharing protocol.
     if ! "$PREFIX/bin/hotspot-proxy" restart; then
         echo '文件与启动钩子已安装；解决上面的启动问题后执行 hotspot-proxy start。' >&2
         exit 1
     fi
 else
-    echo '已按 --no-start 保留当前运行状态；更新前已启动旧代理时，请执行 hotspot-proxy restart 启用 TCP+UDP。'
+    echo '已按 --no-start 保留当前运行状态；更新前已启动旧代理时，请在准备切换时执行 hotspot-proxy restart http 或 hotspot-proxy restart mixed。'
 fi

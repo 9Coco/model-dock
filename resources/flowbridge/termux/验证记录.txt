@@ -49,3 +49,7 @@ GOST 版本：gost v3.3.0 (go1.26.7 linux/amd64)
 - 锁屏、省电、系统结束 Termux、重启手机后的生命周期。
 
 此前用户已验证的是 Tinyproxy 路线；新 GOST 路线仍须在手机上执行安装后验证。
+
+2026-12-11 HTTP 分享模式验证
+Linux GOST 3.3.0 验证 HTTP GET、CONNECT 双向传输、拒绝 SOCKS5 握手、重启保留协议及切回混合模式。
+Android Termux GOST 3.3.3 使用独立临时端口运行同一份脚本。电脑经手机热点通过 HTTP CONNECT 访问 Google 登录站点，TLS 1.3 握手成功；当次 Gmail 与 Outlook 的 IMAP 993 均未建立会话。临时实例停止后复核原代理进程仍在运行。

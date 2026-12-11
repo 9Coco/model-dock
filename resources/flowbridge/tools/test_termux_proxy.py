@@ -7,6 +7,7 @@ Socket cleanup checks use temporary Unix sockets. The latter additionally needs
 permission to open temporary local TCP/UDP listening sockets.
 """
 from contextlib import contextmanager, redirect_stdout
+import http.client
 import importlib.util
 import io
 import json
@@ -232,6 +233,18 @@ class ScriptTests(unittest.TestCase):
             self.assertIn(item, config)
         self.assertNotIn('udpOverTcp', config)
         self.assertNotIn('uot', config)
+
+    def test_saved_http_protocol_generates_http_handler_on_existing_port(self):
+        config_dir = self.app / 'config'
+        config_dir.mkdir(parents=True)
+        (config_dir / 'settings.conf').write_text('PROXY_PORT=41573\nMETRICS_PORT=19876\nWAKE_LOCK=0\n')
+        (config_dir / 'protocol').write_text('http\n')
+        self.generate_config()
+        config = (config_dir / 'gost.yaml').read_text()
+        self.assertIn('type: http', config)
+        self.assertIn('0.0.0.0:41573', config)
+        self.assertIn('127.0.0.1:19876', config)
+        self.assertNotIn('type: auto', config)
 
     def generate_config(self):
         # Evaluate the real functions without dispatching main/start (no sockets).
@@ -655,7 +668,7 @@ class GostLoopbackTests(unittest.TestCase):
                 server.shutdown()
                 thread.join(2)
 
-    def test_http_connect_on_shared_port(self):
+    def check_http_connect(self):
         with self.tcp_echo() as port, socket.create_connection(('127.0.0.1', self.port), timeout=3) as conn:
             conn.sendall(f'CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n'.encode())
             header = b''
@@ -665,6 +678,60 @@ class GostLoopbackTests(unittest.TestCase):
             payload = b'http-connect-' * 100
             conn.sendall(payload)
             self.assertEqual(exact(conn, len(payload)), payload)
+
+    def test_http_connect_on_shared_port(self):
+        self.check_http_connect()
+
+    def test_switch_to_http_persists_and_can_restore_mixed(self):
+        self.stop_process()
+        app = self.base / 'app'
+        # Exercise the public CLI, with only its listen address restricted for this test.
+        script = app / 'proxy.sh'
+        script.write_text((SOURCE / 'proxy.sh').read_text().replace('0.0.0.0:', '127.0.0.1:'))
+        shutil.copy2(SOURCE / 'address.py', app / 'address.py')
+        env = dict(self.script_env, HOTSPOT_PROXY_GOST=str(self.binary))
+
+        def run(*args):
+            return subprocess.run(['bash', str(script), *args], env=env, capture_output=True,
+                                  text=True, timeout=15)
+
+        self.addCleanup(run, 'stop')
+        for args in [('restart', 'http'), ('restart',)]:
+            with self.subTest(args=args):
+                result = run(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.check_http_connect()
+                client = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+                try:
+                    client.request('GET', f'http://127.0.0.1:{self.metrics_port}/metrics')
+                    reply = client.getresponse()
+                    self.assertEqual(reply.status, 200)
+                    self.assertIn(b'gost_services', reply.read())
+                finally:
+                    client.close()
+                with socket.create_connection(('127.0.0.1', self.port), timeout=3) as conn:
+                    conn.sendall(b'\x05\x01\x00')
+                    conn.shutdown(socket.SHUT_WR)
+                    try:
+                        with conn.makefile('rb') as reply:
+                            response = reply.read(2)
+                    except ConnectionResetError:
+                        response = b''
+                    self.assertNotEqual(response, b'\x05\x00')
+
+        pid_file = app / 'state/gost.pid'
+        previous_pid = pid_file.read_text()
+        self.assertNotEqual(run('restart', 'unknown').returncode, 0)
+        self.assertEqual(pid_file.read_text(), previous_pid)
+        self.check_http_connect()
+
+        result = run('restart', 'mixed')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with self.tcp_echo() as port:
+            conn, _ = self.socks_control(1, port)
+            with conn:
+                conn.sendall(b'mixed again')
+                self.assertEqual(exact(conn, 11), b'mixed again')
 
     def test_socks_tcp_on_same_port(self):
         with self.tcp_echo() as port:

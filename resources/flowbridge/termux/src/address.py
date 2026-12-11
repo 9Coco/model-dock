@@ -208,7 +208,11 @@ def ssh_destination():
     return None, 8022
 
 
-def print_connections(items, port, manual):
+def protocol_label(protocol):
+    return "HTTP" if protocol == "http" else "HTTP / SOCKS5 共用"
+
+
+def print_connections(items, port, manual, protocol="mixed"):
     gateway = hotspot_address(items, manual)
     # On the tested phone both Android and Windows clients could reach vgate0,
     # while only the Windows client could use the Wi-Fi gateway as its proxy.
@@ -234,21 +238,23 @@ def print_connections(items, port, manual):
             print("  手机连上 Wi-Fi 或开启热点后，执行 hotspot-proxy info 查看地址。")
 
     print("\n【2. 电脑或安卓设备连手机热点，通过手机代理上网】")
+    label = protocol_label(protocol)
     if vgate:
-        print(f"  安卓和电脑连上本手机热点后，代理优先填：{vgate}:{port}（HTTP / SOCKS5 共用）")
+        print(f"  安卓和电脑连上本手机热点后，代理优先填：{vgate}:{port}（{label}）")
         print("  安卓 Wi-Fi 选“手动代理”，将上面的 IP 和端口分开填写。")
     else:
         print("  当前未读到明确的 vgate0 地址。安卓设备连上热点后，可执行 hotspot-proxy info 再查看。")
     if gateway and gateway != vgate:
-        label = "电脑备用" if vgate else "电脑连上本手机热点后"
-        print(f"  {label}，代理可填热点网关：{gateway}:{port}（HTTP / SOCKS5 共用）")
+        client = "电脑备用" if vgate else "电脑连上本手机热点后"
+        print(f"  {client}，代理可填热点网关：{gateway}:{port}（{label}）")
     if not gateway:
-        print(f"  电脑连上热点后，可运行 ipconfig 查看无线网卡的 IPv4 默认网关，代理端口填 {port}（HTTP / SOCKS5 共用）。")
+        print(f"  电脑连上热点后，可运行 ipconfig 查看无线网卡的 IPv4 默认网关，代理端口填 {port}（{label}）。")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=38473)
+    parser.add_argument("--protocol", choices=("http", "mixed"), default="mixed")
     parser.add_argument("--manual", metavar="IP", help="手动指定电脑热点连接中显示的手机 IPv4 网关")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true", help="输出结构化结果")
@@ -260,7 +266,7 @@ def main(argv=None):
         parser.error("--manual 应填写手机的可连接 IPv4 地址，不能填 0.0.0.0 或回环地址")
     if args.connections:
         items, _, _ = discover()
-        print_connections(items, args.port, args.manual)
+        print_connections(items, args.port, args.manual, args.protocol)
         return 0
     if args.manual is not None:
         items = [{"interface": "", "address": str(ipaddress.IPv4Address(args.manual)), "kind": "manual", "priority": -1}]
@@ -284,7 +290,7 @@ def main(argv=None):
     else:
         labels = {"manual": "手动设置", "hotspot": "热点接口候选", "wireless": "无线接口候选", "other": "其他接口候选"}
         if items:
-            print("已保存的手机代理地址（请从电脑确认当前仍可用）：" if args.manual is not None else "手机 HTTP / SOCKS5 共用代理地址候选（脚本尚未从电脑验证）：")
+            print("已保存的手机代理地址（请从电脑确认当前仍可用）：" if args.manual is not None else f"手机 {protocol_label(args.protocol)}代理地址候选（脚本尚未从电脑验证）：")
             for item in items:
                 interface = f"，{item['interface']}" if item["interface"] else ""
                 print(f"  {item['proxy_url']}  （{labels[item['kind']]}{interface}）")
