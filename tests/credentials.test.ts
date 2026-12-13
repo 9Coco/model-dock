@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { normalizeApiKey } from '../src/main/credentials';
-import { prepareUpstream } from '../src/main/oauth';
+import { prepareUpstream } from '../src/main/api-client';
 import { Store } from '../src/main/store';
 
 let store: Store | undefined, dir: string | undefined;

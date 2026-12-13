@@ -2,15 +2,12 @@ import { isDeepStrictEqual } from 'node:util';
 import type { DiscoveredModel, ParameterChange, ParameterRow } from '../shared/catalog-types';
 import { MODEL_DRAFT_PARAMETER_FIELDS } from '../shared/model-draft';
 import { documentedSupplierParameters } from '../shared/model-metadata';
-import { OPENCODE_GO_BASE_URL } from '../shared/presets';
 import type { Model, Provider } from '../shared/types';
 
 export function parameterRow(provider: Provider, model: Model, entry?: Omit<DiscoveredModel, 'alias'>, includeManufacturer = false): ParameterRow | undefined {
-  if (entry?.catalogImportable === false) return;
   const dictionary = documentedSupplierParameters(provider, model, includeManufacturer);
   const base = provider.baseUrl.replace(/\/+$/, '');
-  const sharedCatalog = !provider.nativeAdapter && (provider.kind === 'opencode-go' && base === OPENCODE_GO_BASE_URL && model.wireApi !== 'messages'
-    || provider.kind === 'openai-compatible' && ['https://api.deepseek.com', 'https://api.deepseek.com/v1'].includes(base));
+  const sharedCatalog = ['https://api.deepseek.com', 'https://api.deepseek.com/v1'].includes(base);
   const directory = entry?.wireApi === model.wireApi || sharedCatalog ? entry : undefined;
   const ignored = new Set([...directory?.metadataDefaults ?? [], ...directory?.metadataInferred ?? []]);
   const facts = { ...dictionary?.values };

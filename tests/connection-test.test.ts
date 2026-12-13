@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { ConnectionTester, type ConnectionStore } from '../src/main/connection-test';
-import { OAuthManager, prepareUpstream, type OAuthStore, type PreparedUpstream } from '../src/main/oauth';
+import { prepareUpstream, type PreparedUpstream } from '../src/main/api-client';
 import type { Model, Provider, ProviderSecret } from '../src/shared/types';
 import { firstConnectionModel } from '../src/shared/connection-types';
 import { anthropicBaseUrl, anthropicEndpoint } from '../src/main/anthropic-endpoint';
@@ -13,7 +13,7 @@ const chat = (text = 'PRIVATE_GENERATION') => ({ id: 'completion', object: 'chat
 const nativeResponse = (status = 'completed', output: unknown[] = [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'PRIVATE_GENERATION' }] }]) => ({ id: 'resp_test', object: 'response', status, output });
 const sse = (...events: unknown[]) => new Response(events.map(event => `data: ${typeof event === 'string' ? event : JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
 
-class MemoryStore implements ConnectionStore, OAuthStore {
+class MemoryStore implements ConnectionStore {
   provider = { ...provider };
   models: Model[] = [{ ...saved }];
   secret: ProviderSecret = { apiKey: 'SYNTHETIC_ONLY' };
@@ -50,21 +50,6 @@ const messageStream = (events: unknown[]) => events.map(value => {
   const event = value as { type: string };
   return `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 }).join('');
-
-describe('native connection probe output budget', () => {
-  it.each([undefined, 'trae'] as const)('retains the existing Chat budget for adapter %s', async adapter => {
-    const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => { expect(JSON.parse(String(init?.body)).max_tokens).toBe(16); return json(chat('OK')); });
-    const f = fixture(fetcher as typeof fetch); f.store.provider.nativeAdapter = adapter; f.store.models[0].maxOutputTokens = 8;
-    const nativeRequest = vi.fn(async (_provider: Provider, _route: string, body: Record<string, unknown>) => {
-      if (adapter === 'trae') expect(body).not.toHaveProperty('max_tokens'); else expect(body.max_tokens).toBe(16);
-      return json(chat('OK'));
-    });
-    const tester = new ConnectionTester(f.store, { prepareRequest: f.prepareRequest }, { nativeRequest, fetch: fetcher as typeof fetch });
-    expect((await tester.test('api', { modelId: saved.id })).ok).toBe(true);
-    expect(adapter ? nativeRequest : fetcher).toHaveBeenCalledTimes(1);
-    expect(adapter ? fetcher : nativeRequest).not.toHaveBeenCalled();
-  });
-});
 
 describe('Anthropic Messages inference uses its native contract', () => {
   it.each([
@@ -274,7 +259,7 @@ describe('connection testing sends one actual inference request without model di
     for (const input of [undefined, {}]) expect(await f.tester.test('api', input)).toMatchObject({ ok: false, outcome: 'model-required' });
     expect(fetcher).not.toHaveBeenCalled(); expect(f.prepareRequest).not.toHaveBeenCalled();
   });
-  it('checks missing provider/key and invalid address/protocol before OAuth or HTTP', async () => {
+  it('checks missing provider/key and invalid address/protocol before credential preparation or HTTP', async () => {
     const fetcher = vi.fn(async () => json(chat())); const f = fixture(fetcher as typeof fetch);
     expect(await f.tester.test('missing', { modelId: 'saved' })).toMatchObject({ outcome: 'configuration' });
     f.store.provider.hasSecret = false;
@@ -287,96 +272,6 @@ describe('connection testing sends one actual inference request without model di
     f.store.provider.baseUrl = provider.baseUrl;
     expect(await f.tester.test('api', { upstreamId: 'real', wireApi: 'fake' as never })).toMatchObject({ outcome: 'configuration' });
     expect(fetcher).not.toHaveBeenCalled(); expect(f.prepareRequest).not.toHaveBeenCalled();
-  });
-  it('reuses Codex compatibility preparation and forces subscriptions to native Responses', async () => {
-    const fetcher = vi.fn(async (_url, init) => {
-      const body = JSON.parse(String(init?.body));
-      expect(body).toMatchObject({ model: 'codex-model', stream: true, store: false, instructions: '' });
-      expect(body).not.toHaveProperty('max_output_tokens');
-      expect(new Headers(init?.headers).get('ChatGPT-Account-Id')).toBe('synthetic-account');
-      expect(new Headers(init?.headers).get('Accept')).toBe('text/event-stream');
-      return sse({ type: 'response.completed', response: nativeResponse() }, '[DONE]');
-    });
-    const f = fixture(fetcher as typeof fetch);
-    f.store.provider = { ...provider, kind: 'codex', baseUrl: 'https://chatgpt.com/backend-api/codex' };
-    f.store.secret = { accessToken: 'SYNTHETIC_ONLY', accountId: 'synthetic-account' };
-    expect(await f.tester.test('api', { upstreamId: 'codex-model', wireApi: 'chat-completions' })).toMatchObject({ ok: true, wireApi: 'responses' });
-    expect(fetcher.mock.calls[0][0]).toBe('https://chatgpt.com/backend-api/codex/responses');
-  });
-  it('reuses expired subscription refresh before inference (synthetic token endpoints only)', async () => {
-    const store = new MemoryStore(); store.provider = { ...provider, kind: 'codex', baseUrl: 'https://chatgpt.com/backend-api/codex' }; store.secret = { accessToken: 'EXPIRED_SYNTHETIC', refreshToken: 'SYNTHETIC_REFRESH', expiresAt: Date.now() - 1 };
-    const oauthFetch = vi.fn(async () => json({ access_token: 'ROTATED_SYNTHETIC', refresh_token: 'ROTATED_REFRESH', expires_in: 3600 }));
-    const oauth = new OAuthManager(store, { openExternal: async () => {}, fetch: oauthFetch as typeof fetch });
-    const inference = vi.fn(async (_url, init) => { expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer ROTATED_SYNTHETIC'); return sse({ type: 'response.completed', response: nativeResponse() }); });
-    const tester = new ConnectionTester(store, oauth, { fetch: inference as typeof fetch });
-    expect(await tester.test('api', { upstreamId: 'codex-model' })).toMatchObject({ ok: true });
-    expect(oauthFetch).toHaveBeenCalledTimes(1); expect(inference).toHaveBeenCalledTimes(1); oauth.dispose();
-  });
-  it('preserves Grok required native request headers without requesting its model directory', async () => {
-    const fetcher = vi.fn(async (_url, init) => {
-      expect(new Headers(init?.headers).get('x-xai-token-auth')).toBe('xai-grok-cli');
-      expect(JSON.parse(String(init?.body)).stream).toBe(true);
-      return sse({ type: 'response.completed', response: nativeResponse() });
-    }); const f = fixture(fetcher as typeof fetch);
-    f.store.provider = { ...provider, kind: 'grok', baseUrl: 'https://cli-chat-proxy.grok.com/v1' }; f.store.secret = { accessToken: 'SYNTHETIC_ONLY' };
-    expect(await f.tester.test('api', { upstreamId: 'grok-model' })).toMatchObject({ ok: true });
-    expect(fetcher.mock.calls[0][0]).toBe('https://cli-chat-proxy.grok.com/v1/responses');
-  });
-  it.each(['chat-completions', 'responses'] as const)('uses a saved Copilot %s model and official account endpoint without forcing the other protocol', async wireApi => {
-    const route = wireApi === 'responses' ? '/responses' : '/chat/completions';
-    const fetcher = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
-      expect(url).toBe(`https://api.individual.githubcopilot.com${route}`);
-      expect(init).toMatchObject({ method: 'POST', redirect: 'manual' });
-      const body = JSON.parse(String(init?.body));
-      expect(body.model).toBe('actual-model');
-      expect(wireApi === 'responses' ? body.input : body.messages).toHaveLength(1);
-      expect(new Headers(init?.headers).get('Copilot-Integration-Id')).toBe('code-oss');
-      return json(wireApi === 'responses' ? nativeResponse() : chat());
-    });
-    const f = fixture(fetcher as typeof fetch);
-    f.store.provider = { ...provider, kind: 'copilot', baseUrl: 'https://api.githubcopilot.com' };
-    f.store.models[0].wireApi = wireApi;
-    f.prepareRequest.mockImplementation(async (_provider, path, body) => ({
-      url: `https://api.individual.githubcopilot.com${path}`,
-      headers: { Authorization: 'Bearer SYNTHETIC_ONLY', 'Content-Type': 'application/json', 'Copilot-Integration-Id': 'code-oss',
-        'Editor-Version': 'vscode/1.110.1', 'Editor-Plugin-Version': 'copilot-chat/0.38.2', 'X-GitHub-Api-Version': '2026-08-01', 'X-Request-Id': 'synthetic-request' },
-      body,
-    }));
-    const result = await f.tester.test('api', { modelId: 'saved' });
-    expect(result).toMatchObject({ ok: true, testedModel: 'actual-model', wireApi, statusCode: 200 });
-    expect(fetcher).toHaveBeenCalledTimes(1); expect(f.prepareRequest.mock.calls[0][1]).toBe(route);
-    expect(JSON.stringify(result)).not.toContain('SYNTHETIC_ONLY');
-  });
-  it('rejects a Copilot prepared address outside the official inference domain or selected route before sending credentials', async () => {
-    for (const url of [
-      'https://api.githubcopilot.com.evil.test/chat/completions', 'https://evil.test/chat/completions', 'http://api.githubcopilot.com/chat/completions',
-      'https://user:pass@api.githubcopilot.com/chat/completions', 'https://api.githubcopilot.com:444/chat/completions',
-      'https://api.githubcopilot.com/chat/completions?key=SYNTHETIC_ONLY', 'https://api.githubcopilot.com/chat/completions#secret',
-      'https://api.githubcopilot.com/models', 'https://api.githubcopilot.com/responses',
-    ]) {
-      const fetcher = vi.fn(async () => json(chat())); const f = fixture(fetcher as typeof fetch);
-      f.store.provider = { ...provider, kind: 'copilot', baseUrl: 'https://api.githubcopilot.com' };
-      f.prepareRequest.mockImplementation(async (_provider, _path, body) => ({ url, headers: { Authorization: 'Bearer SYNTHETIC_ONLY' }, body }));
-      const result = await f.tester.test('api', { modelId: 'saved' });
-      expect(result).toMatchObject({ ok: false, outcome: 'configuration' }); expect(fetcher).not.toHaveBeenCalled();
-      expect(JSON.stringify(result)).not.toContain('SYNTHETIC_ONLY');
-    }
-  });
-  it('rejects Copilot redirected or mismatched response addresses even when they contain valid inference JSON', async () => {
-    for (const value of [
-      { url: 'https://evil.test/chat/completions', redirected: false },
-      { url: 'https://api.githubcopilot.com.evil.test/chat/completions', redirected: false },
-      { url: 'https://api.githubcopilot.com/models', redirected: false },
-      { url: 'https://api.githubcopilot.com/chat/completions?key=SYNTHETIC_ONLY', redirected: false },
-      { url: 'https://api.githubcopilot.com/chat/completions', redirected: true },
-    ]) {
-      const response = json(chat()); Object.defineProperties(response, { url: { value: value.url }, redirected: { value: value.redirected } });
-      const f = fixture(vi.fn(async () => response) as typeof fetch);
-      f.store.provider = { ...provider, kind: 'copilot', baseUrl: 'https://api.githubcopilot.com' };
-      f.prepareRequest.mockImplementation(async (_provider, path, body) => ({ url: `https://api.githubcopilot.com${path}`, headers: { Authorization: 'Bearer SYNTHETIC_ONLY' }, body }));
-      const result = await f.tester.test('api', { modelId: 'saved' });
-      expect(result).toMatchObject({ ok: false, outcome: 'configuration' }); expect(JSON.stringify(result)).not.toContain('SYNTHETIC_ONLY');
-    }
   });
   it.each([[400, 'model'], [401, 'authentication'], [402, 'permission'], [403, 'permission'], [404, 'model'], [405, 'model'], [422, 'model'], [426, 'upstream'], [429, 'rate-limit'], [503, 'upstream']] as const)('reports HTTP %s safely and never retries inference or a model-directory route', async (status, outcome) => {
     const fetcher = vi.fn(async () => json({ error: { message: 'SYNTHETIC_ONLY PRIVATE_ERROR_BODY' } }, status)); const f = fixture(fetcher as typeof fetch);
@@ -467,10 +362,6 @@ describe('connection testing sends one actual inference request without model di
       f.prepareRequest.mockImplementation(async (p, route, body) => prepareUpstream(p, f.store.secret, route, { ...body, max_output_tokens: 32 }));
       expect((await f.tester.test('api', { upstreamId: 'native', wireApi: 'responses' })).ok).toBe(outputTokens === 32);
     }
-    const subscription = fixture(vi.fn(async () => sse({ type: 'response.incomplete', response: { ...nativeResponse('incomplete', []), usage: { output_tokens: 64 } } })) as typeof fetch);
-    subscription.store.provider = { ...provider, kind: 'codex', baseUrl: 'https://chatgpt.com/backend-api/codex' };
-    subscription.store.secret = { accessToken: 'SYNTHETIC_ONLY' };
-    expect(await subscription.tester.test('api', { upstreamId: 'native' })).toMatchObject({ ok: false, outcome: 'invalid-response' });
   });
   it('does not infer budget exhaustion from arbitrary JSON, insufficient usage, unknown causes or untyped text', async () => {
     const envelope = { ...nativeResponse('incomplete', []), usage: { output_tokens: 64 } };
@@ -596,7 +487,7 @@ describe('connection testing sends one actual inference request without model di
     const pendingBody = f.tester.test('api', { modelId: 'saved' });
     await vi.advanceTimersByTimeAsync(30_000); expect(await pendingBody).toMatchObject({ outcome: 'timeout', statusCode: 200 }); expect(cancelled).toBe(true);
   });
-  it('keeps OAuth and network exception text private', async () => {
+  it('keeps credential preparation and network exception text private', async () => {
     const f = fixture(); f.prepareRequest.mockRejectedValue(new Error('SYNTHETIC_ONLY PRIVATE_AUTH_BODY'));
     const authResult = await f.tester.test('api', { modelId: 'saved' }); expect(authResult).toMatchObject({ outcome: 'authentication' }); expect(JSON.stringify(authResult)).not.toContain('PRIVATE_AUTH_BODY');
     const g = fixture(vi.fn(async () => { throw new Error('https://site/?key=SYNTHETIC_ONLY'); }) as typeof fetch);

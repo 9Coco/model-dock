@@ -4,7 +4,7 @@ import type { Model, Provider, ReasoningEffort } from './types';
 const officialEfforts: ReasoningEffort[] = ['low', 'high', 'max'];
 const models = new Set(['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp', 'deepseek-v4-pro']);
 export function isVsCodeDeepSeekModel(model: Model, provider: Provider | undefined): boolean {
-  if (!models.has(model.upstreamId) || provider?.id !== model.providerId || provider.kind !== 'openai-compatible' || provider.nativeAdapter) return false;
+  if (!models.has(model.upstreamId) || provider?.id !== model.providerId || provider.kind !== 'openai-compatible') return false;
   try {
     const url = new URL(openAiBaseUrl(provider.baseUrl));
     return url.origin === DEEPSEEK_OPENAI_BASE && !url.username && !url.password && !url.search && !url.hash

@@ -5,7 +5,7 @@
   "commit": "ea434b96e75813517b377825e01c0df61dee8836",
   "license": "Per-asset records; LobeHub MIT and JetBrains official brand terms",
   "licenseFile": "LICENSE-MIT.txt",
-  "rendering": "LobeHub monochrome SVG geometry is preserved and CSS masks apply the current theme color. The JetBrains AI Assistant icon is preserved unchanged and displayed as an image in its original colors.",
+  "rendering": "LobeHub monochrome SVG geometry is preserved and CSS masks apply the current theme color.",
   "icons": [
     {
       "file": "openai.svg",
@@ -150,19 +150,6 @@
       "viewBox": "0 0 24 24",
       "license": "MIT",
       "unchanged": true
-    },
-    {
-      "file": "jetbrains-ai.svg",
-      "owner": "JetBrains s.r.o.",
-      "source": "https://resources.jetbrains.com/storage/products/company/brand/logos/AI_icon.svg",
-      "sourcePage": "https://www.jetbrains.com/company/brand/",
-      "verifiedAt": "2026-11-10",
-      "sha256": "124e70381ca422315fdb9a95d54898a707a02b0d9922742fe2355f327b8c6cb5",
-      "viewBox": "0 0 48 48",
-      "license": "JetBrains Brand Guidelines and trademark terms",
-      "licenseFile": "LICENSE-jetbrains-brand.txt",
-      "unchanged": true,
-      "rendering": "Original colors and proportions; no mask or recoloring"
     }
   ]
 }

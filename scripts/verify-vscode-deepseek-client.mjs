@@ -1,5 +1,5 @@
 /**
- * Offline probe for the reviewed Copilot Chat 0.76.0 bundle.
+ * Offline probe for the reviewed Copilot Chat 0.76.0 and 0.78.0 bundles.
  * Usage: node scripts/verify-vscode-deepseek-client.mjs --extension-dir <copilot-dir>
  * Uses synthetic messages and extracts only the named functions into a VM.
  * No extension activation, user settings, credentials, HTTP or upstream calls.
@@ -18,7 +18,7 @@ if (args.length !== 2 || args[0] !== '--extension-dir' || !args[1]) {
 const directory = resolve(args[1]);
 const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
 assert.equal(manifest.name, 'copilot-chat', 'Expected the Copilot Chat extension.');
-assert.equal(manifest.version, '0.76.0', 'Review the extraction markers for this Copilot version.');
+assert(['0.76.0', '0.78.0'].includes(manifest.version), 'Review the extraction markers for this Copilot version.');
 const bundle = readFileSync(join(directory, 'dist', 'extension.js'), 'utf8');
 
 function extract(start, end) {
@@ -28,6 +28,14 @@ function extract(start, end) {
   const last = bundle.indexOf(end, first + start.length);
   assert(last > first && last - first < 15000, `Unexpected extraction range for ${start}`);
   return bundle.slice(first, last);
+}
+
+if (manifest.version === '0.78.0') {
+  const { verifyCustomEndpoints } = await import('./vscode-custom-endpoint.mjs');
+  const hash = createHash('sha256').update(bundle).digest('hex');
+  const result = await verifyCustomEndpoints(extract, hash);
+  console.log(JSON.stringify({ copilotVersion: manifest.version, bundleSha256: hash, ...result }));
+  process.exit(0);
 }
 
 // The actual custom provider, serializer, round renderer and Chat delta reader
@@ -103,10 +111,6 @@ const result = await vm.runInContext(`(async () => {
   assert.equal(endpoint.url, profile.url);
   assert(!endpoint.useResponsesApi && !endpoint.useMessagesApi);
   assert.equal(endpoint.modelMetadata.capabilities.supports.tool_calls, true);
-  const aggregate = await endpointFor({ ...profile, id: 'local-deepseek', url: 'http://127.0.0.1:18181/tool/vscode/v1/chat/completions' });
-  assert.equal(aggregate.url, 'http://127.0.0.1:18181/tool/vscode/v1/chat/completions');
-  assert(!aggregate.useResponsesApi && !aggregate.useMessagesApi);
-
   let thought;
   for (const text of ['SYNTHETIC ', 'reasoning']) {
     thought = a5e.createOrUpdate(thought, Qkn({ delta: { reasoning_content: text } }));
@@ -173,7 +177,7 @@ const result = await vm.runInContext(`(async () => {
   assert.equal(body.reasoning_effort, 'none');
   assert(!('thinking' in body));
   assert.equal(body.messages[1].reasoning_content, thought.text);
-  return { directAndAggregateChatEndpoints: true, chatEffortAndToolFields: true,
+  return { directChatEndpoint: true, chatEffortAndToolFields: true,
     streamedReasoningAndCurrentTaskHistory: true, languageModelApiRoundTripVerified: true, missingAndCrossTaskThinkingOmitted: true,
     noneUsesTopLevelEffort: true };
 })()`, context, { timeout: 5000 });

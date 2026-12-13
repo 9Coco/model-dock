@@ -1,25 +1,23 @@
-import { randomUUID } from 'node:crypto';
 import type { Model, Provider, WireApi } from '../shared/types';
 import type { ConnectionOutcome, ConnectionResult, ConnectionTestInput } from '../shared/connection-types';
 import { firstConnectionModel } from '../shared/connection-types';
 import { presetById } from '../shared/presets';
-import { upstreamEndpoint, type PreparedUpstream } from './oauth';
-import { isCopilotUpstream } from './copilot-provider';
+import { upstreamEndpoint, type PreparedUpstream } from './api-client';
+import { nativeClaudeBaseUrl } from '../shared/claude';
 import { anthropicEndpoint } from './anthropic-endpoint';
 import type { DiagnosticContext, DiagnosticEvent, DiagnosticLevel } from '../shared/diagnostic-types';
-import { TraeNativeAccountError } from './trae-native-account';
 
 export interface ConnectionStore {
   getProvider(id: string): Provider | undefined;
   listModels(): Model[];
 }
-export interface ConnectionOAuth {
+export interface ConnectionApi {
   prepareRequest(provider: Provider, path: string, body: Record<string, unknown>): Promise<PreparedUpstream>;
 }
 
 const TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 512 * 1024;
-const permittedHeaders = new Set(['content-type', 'accept', 'authorization', 'x-api-key', 'anthropic-version', 'user-agent', 'originator', 'chatgpt-account-id', 'x-xai-token-auth', 'x-grok-client-version', 'x-grok-client-identifier', 'x-authenticateresponse', 'x-grok-conv-id', 'copilot-integration-id', 'editor-version', 'editor-plugin-version', 'x-github-api-version', 'x-initiator', 'x-request-id']);
+const permittedHeaders = new Set(['content-type', 'accept', 'authorization', 'x-api-key', 'anthropic-version']);
 type Json = Record<string, unknown>;
 type InferenceEvidence = 'completed' | 'processed' | 'limited';
 
@@ -36,8 +34,8 @@ function assertActive(signal: AbortSignal): void {
   if (signal.aborted) throw new ConnectionFailure('timeout', '推理测试超时（30 秒），请稍后重试或检查网络。');
 }
 function expectedEndpoint(provider: Provider, route: string): string {
-  if (route === '/v1/messages') return anthropicEndpoint(provider.baseUrl, '/messages');
-  return upstreamEndpoint(provider.baseUrl || (provider.kind === 'codex' ? 'https://chatgpt.com/backend-api/codex' : provider.kind === 'grok' ? 'https://cli-chat-proxy.grok.com/v1' : ''), route);
+  if (route === '/v1/messages') return anthropicEndpoint(nativeClaudeBaseUrl(provider) ?? provider.baseUrl, '/messages');
+  return upstreamEndpoint(provider.baseUrl, route);
 }
 function httpFailure(status: number): ConnectionFailure {
   if (status === 401) return new ConnectionFailure('authentication', '推理接口返回 HTTP 401：凭据被拒绝，请检查 API Key 或重新授权。', status);
@@ -291,7 +289,7 @@ async function boundedBody(response: Response, signal: AbortSignal): Promise<str
 /** A single small inference request; model discovery is a separate operation. */
 export class ConnectionTester {
   private readonly fetcher: typeof fetch;
-  constructor(private readonly store: ConnectionStore, private readonly oauth: ConnectionOAuth, private readonly options: { fetch?: typeof fetch; nativeRequest?: (provider: Provider, path: string, body: Record<string, unknown>, signal: AbortSignal) => Promise<Response | undefined>; diagnostics?: (level: DiagnosticLevel, event: DiagnosticEvent, context?: DiagnosticContext) => void } = {}) { this.fetcher = options.fetch ?? fetch; }
+  constructor(private readonly store: ConnectionStore, private readonly api: ConnectionApi, private readonly options: { fetch?: typeof fetch; diagnostics?: (level: DiagnosticLevel, event: DiagnosticEvent, context?: DiagnosticContext) => void } = {}) { this.fetcher = options.fetch ?? fetch; }
   private diagnostic(context: DiagnosticContext): void {
     try { this.options.diagnostics?.('info', 'connection.response', context); } catch { /* Diagnostics cannot change the inference result. */ }
   }
@@ -304,9 +302,8 @@ export class ConnectionTester {
     try {
       const provider = this.store.getProvider(providerId);
       if (!provider) throw new ConnectionFailure('configuration', '供应商不存在，请重新选择。');
-      if (provider.presetId === 'jetbrains-central') throw new ConnectionFailure('configuration', 'JetBrains 订阅接入已移除，请选择其他模型来源。');
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ConnectionFailure('configuration', '测试模型参数无效。');
-      if (!provider.hasSecret) throw new ConnectionFailure('configuration', (provider.kind === 'openai-compatible' || provider.kind === 'opencode-go') ? '请先保存 API Key，再测试连接。' : '请先完成订阅授权，再测试连接。');
+      if (!provider.hasSecret) throw new ConnectionFailure('configuration', '请先保存 API Key，再测试连接。');
       if (input.modelId !== undefined || input.upstreamId === undefined) {
         const model = input.modelId !== undefined ? typeof input.modelId === 'string' ? this.store.listModels().find(item => item.id === input.modelId) : undefined : firstConnectionModel(providerId, this.store.listModels());
         if (!model && input.modelId === undefined) throw new ConnectionFailure('model-required', '此供应商还没有模型，请先获取模型列表或手动添加模型，再测试连接。');
@@ -318,33 +315,25 @@ export class ConnectionTester {
         wireApi = input.wireApi ?? presetById(provider.presetId)?.defaultWireApi ?? 'chat-completions';
       }
       if (!testedModel) throw new ConnectionFailure('model-required', '请选择已添加的模型，或填写套餐支持的模型 ID，再发起推理测试。');
-      if (provider.kind === 'codex' || provider.kind === 'grok') wireApi = 'responses';
       if (!['chat-completions', 'responses', 'messages'].includes(wireApi!)) throw new ConnectionFailure('configuration', '请选择 Chat Completions、Responses 或 Messages 调用协议。');
       if (wireApi === 'messages' && provider.kind !== 'openai-compatible') throw new ConnectionFailure('configuration', 'Messages 仅支持 API Key 来源。');
       const route = wireApi === 'responses' ? '/responses' : wireApi === 'messages' ? '/v1/messages' : '/chat/completions';
       let expected: string | undefined;
-      try { if (provider.kind !== 'copilot') expected = expectedEndpoint(provider, route); }
+      try { expected = expectedEndpoint(provider, route); }
       catch { throw new ConnectionFailure('configuration', 'API 地址无效，请填写 HTTPS 地址或本机 HTTP 回环地址；地址不能包含凭据、查询或片段。'); }
-      // 修改点：Copilot 的实际地址来自官方账户授权，仍限定官方域名及所选模型的推理路由。
-      const matchesEndpoint = (url: string) => provider.kind === 'copilot' ? isCopilotUpstream(url, route) : url === expected;
+      const matchesEndpoint = (url: string) => url === expected;
       const testBudget = wireApi === 'responses' ? 64 : 16;
       const body: Record<string, unknown> = wireApi === 'responses'
         ? { model: testedModel, input: [{ role: 'user', content: [{ type: 'input_text', text: 'Reply OK.' }] }], stream: false, store: false, max_output_tokens: testBudget }
-        : { model: testedModel, messages: [{ role: 'user', content: 'Reply OK.' }], stream: false, ...(provider.nativeAdapter === 'trae' && wireApi === 'chat-completions' ? {} : { max_tokens: testBudget }) };
+        : { model: testedModel, messages: [{ role: 'user', content: 'Reply OK.' }], stream: false, max_tokens: testBudget };
       const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(new ConnectionFailure('timeout', '推理测试超时（30 秒），请稍后重试或检查网络。')); }, TIMEOUT_MS); });
       const request = async () => {
         let prepared: PreparedUpstream;
         let response: Response;
-        if (provider.nativeAdapter) {
-          prepared = { url: expected!, headers: {}, body };
-          const nativeResponse = await this.options.nativeRequest?.(provider, route, body, controller.signal);
-          if (!nativeResponse) throw new ConnectionFailure('configuration', '此账号的内置适配器不可用，请重新导入账号。');
-          response = nativeResponse;
-        } else {
-        try { prepared = await this.oauth.prepareRequest(provider, route, body); }
+        try { prepared = await this.api.prepareRequest(provider, route, body); }
         catch {
           assertActive(controller.signal);
-          throw new ConnectionFailure('authentication', (provider.kind === 'openai-compatible' || provider.kind === 'opencode-go') ? '无法准备 API 凭据，请重新保存 API Key。' : '无法准备或续期订阅授权，请在授权中心检查账号或重新登录。');
+          throw new ConnectionFailure('authentication', '无法准备 API 凭据，请重新保存 API Key。');
         }
         assertActive(controller.signal);
         if (!matchesEndpoint(prepared.url)) throw new ConnectionFailure('configuration', '推理请求地址与当前供应商不一致，已停止发送凭据。');
@@ -360,9 +349,7 @@ export class ConnectionTester {
         if (!validAuth) {
           throw new ConnectionFailure('configuration', '推理请求认证头无效，已停止发送请求。');
         }
-        if (provider.kind === 'opencode-go') prepared.headers['x-opencode-session'] = 'ses_' + randomUUID();
         response = await this.fetcher(prepared.url, { method: 'POST', headers: prepared.headers, body: JSON.stringify(prepared.body), signal: controller.signal, redirect: 'manual' });
-        }
         statusCode = response.status;
         assertActive(controller.signal);
         if (response.redirected || response.url && !matchesEndpoint(response.url)) { void response.body?.cancel().catch(() => undefined); throw new ConnectionFailure('configuration', '推理接口离开了当前供应商地址，已停止测试。'); }
@@ -384,8 +371,7 @@ export class ConnectionTester {
       const message = evidence === 'limited' ? '模型已处理推理请求，连接通顺；本次短测试达到输出上限。' : evidence === 'processed' ? '模型已处理推理请求，连接通顺；本次测试未返回最终回答。' : '模型推理已成功完成，连接通顺。';
       return { ok: true, outcome: 'success', message, testedModel, wireApi, statusCode, durationMs: Date.now() - start };
     } catch (error) {
-      const failure = error instanceof ConnectionFailure ? error : error instanceof TraeNativeAccountError
-        ? new ConnectionFailure('authentication', error.message, 401) : controller.signal.aborted ? new ConnectionFailure('timeout', '推理测试超时（30 秒），请稍后重试或检查网络。') : new ConnectionFailure('network', '无法连接推理接口，请检查网络与 API 地址后重试。');
+      const failure = error instanceof ConnectionFailure ? error : controller.signal.aborted ? new ConnectionFailure('timeout', '推理测试超时（30 秒），请稍后重试或检查网络。') : new ConnectionFailure('network', '无法连接推理接口，请检查网络与 API 地址后重试。');
       return { ok: false, outcome: failure.outcome, message: failure.message, statusCode: failure.statusCode ?? statusCode, durationMs: Date.now() - start, ...(testedModel ? { testedModel } : {}), ...(wireApi ? { wireApi } : {}) };
     } finally { if (timer) clearTimeout(timer); controller.abort(); }
   }

@@ -6,9 +6,9 @@ const grouped = (...ids: string[]) => groupModelsBySeries(ids.map(upstreamId => 
 
 describe('model discovery order', () => {
   it('keeps the GPT family first and compares multi-part versions numerically', () => {
-    expect(grouped('tts-1', 'gpt-4o-mini-tts-2025-03-20', 'o3-mini', 'gpt-5.2', 'gpt-4o',
+    expect(grouped('tts-1', 'gpt-6.3-astra', 'gpt-4o-mini-tts-2025-03-20', 'o3-mini', 'gpt-5.2', 'gpt-4o',
       'gpt-5.4-nano-2026-03-17', 'gpt-5.10', 'gpt-4', 'o4-mini', 'gpt-image-1')).toEqual([
-      ['gpt', ['gpt-5.10', 'gpt-5.4-nano-2026-03-17', 'gpt-5.2', 'gpt-4o', 'gpt-4o-mini-tts-2025-03-20', 'gpt-4']],
+      ['gpt', ['gpt-6.3-astra', 'gpt-5.10', 'gpt-5.4-nano-2026-03-17', 'gpt-5.2', 'gpt-4o', 'gpt-4o-mini-tts-2025-03-20', 'gpt-4']],
       ['openai-o', ['o4-mini', 'o3-mini']], ['gpt-image', ['gpt-image-1']], ['tts', ['tts-1']],
     ]);
   });
@@ -45,16 +45,16 @@ describe('model discovery order', () => {
     }
   });
 
-  it('offers the actual families in a mixed TRAE directory, independent of editable names', () => {
+  it('offers the actual families in a mixed API directory, independent of editable names', () => {
     const ids = [
-      'Doubao-Seed-2.1-Turbo', 'Doubao-Seed-2.1-Pro', 'Doubao-Seed-Evolving', 'Doubao-Seed-Code', 'Doubao_1_6',
+      'Doubao-Seed-2.1-Turbo', 'Doubao-Seed-2.1-Pro', 'Doubao-Seed-Evolving', 'Doubao-Seed-Code',
       'glm-5.3-flash', 'glm-5.3-flashx', 'glm-5.3', 'deepseek-v4.1-flash', 'DeepSeek-V4-Pro-Official',
       'kimi-k3', 'mimo-v2.6-flash', 'minimax-m3.1-fast', 'qwen3.8-max', 'step-3.5-preview',
     ];
-    const groups = groupModelsBySeries(ids.map(upstreamId => ({ upstreamId, displayName: 'edited' })), 'trae-client');
+    const groups = groupModelsBySeries(ids.map(upstreamId => ({ upstreamId, displayName: 'edited' })));
     expect(groups.map(group => group.label)).toEqual(['DeepSeek', 'GLM', 'Kimi', 'MiMo', 'MiniMax', 'Qwen', 'Seed', 'Step']);
     expect(groups.find(g => g.label === 'Seed')?.models.map(m => m.upstreamId)).toEqual([
-      'Doubao-Seed-2.1-Pro', 'Doubao-Seed-2.1-Turbo', 'Doubao_1_6', 'Doubao-Seed-Code', 'Doubao-Seed-Evolving',
+      'Doubao-Seed-2.1-Pro', 'Doubao-Seed-2.1-Turbo', 'Doubao-Seed-Code', 'Doubao-Seed-Evolving',
     ]);
     expect(grouped('Seed-Evolving', 'Seed-2.1-Pro-0915', 'Seed-Code')).toEqual([
       ['seed', ['Seed-2.1-Pro-0915', 'Seed-Code', 'Seed-Evolving']],

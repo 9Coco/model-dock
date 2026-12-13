@@ -1,28 +1,4 @@
 {
-  "grok": {
-    "source": "https://docs.x.ai/developers/grok-4-7",
-    "checked": "2026-11-10",
-    "models": {
-      "grok-4.7": { "thinking": true, "vision": true, "tools": true, "reasoningEfforts": ["low", "medium", "high", "xhigh"] }
-    }
-  },
-  "copilot": {
-    "source": "https://github.blog/changelog/2026-07-28-grok-4-5-is-now-available-in-github-copilot/",
-    "checked": "2026-11-10",
-    "models": {
-      "grok-4.5": { "vision": true, "tools": true, "thinking": true, "reasoningEfforts": ["low", "medium", "high"] }
-    }
-  },
-  "codex": {
-    "source": "https://learn.chatgpt.com/docs/app-server",
-    "checked": "2026-11-10",
-    "models": {
-      "gpt-6.1-sol": { "thinking": true, "vision": true, "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"] },
-      "gpt-6-astra": { "thinking": true, "vision": true, "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"] },
-      "gpt-6.1-terra": { "thinking": true, "vision": true, "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"] },
-      "gpt-6-luna": { "thinking": true, "vision": true, "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"] }
-    }
-  },
   "opencode-go": {
     "source": "https://opencode.ai/inference/go/v1/models",
     "checked": "2026-11-10",

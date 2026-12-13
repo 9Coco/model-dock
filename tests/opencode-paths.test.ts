@@ -15,7 +15,7 @@ describe('OpenCode global XDG paths', () => {
     expect(openCodeConfigDirectory()).toBe(join(config, 'opencode'));
   });
   it('keeps explicit fixture homes isolated unless a root is explicitly configured', () => {
-    const home = join(homedir(), 'fixture-home'), config = join(home, 'custom-config'), data = join(home, 'custom-data', 'opencode');
+    const home = join(homedir(), 'fixture-home'), config = join(home, 'custom-config');
     vi.stubEnv('XDG_CONFIG_HOME', join(homedir(), 'live-config')); vi.stubEnv('XDG_DATA_HOME', join(homedir(), 'live-data'));
     expect(openCodeConfigDirectory(home)).toBe(join(home, '.config', 'opencode'));
     expect(openCodeConfigDirectory(home, config)).toBe(join(config, 'opencode'));

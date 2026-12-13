@@ -17,12 +17,12 @@ function fixture(wireApi: WireApi = 'responses') {
   const model: Model = { id: 'flash-model', providerId: provider.id, upstreamId: 'deepseek-flash', alias: 'local-flash',
     displayName: 'DeepSeek-V4.1-Flash', wireApi, contextWindow: 1048576, maxOutputTokens: 393216,
     tools: true, vision: true, enabled: true, thinking: true, reasoningEfforts: ['low', 'high', 'max'], defaultReasoningEffort: 'high' };
-  const bindings = (['vscode', 'codex', 'opencode'] as ToolId[]).map(id => ({ id, name: id, enabled: true, mode: 'auto',
+  const bindings = (['vscode', 'codex', 'opencode'] as ToolId[]).map(id => ({ id, name: id, enabled: true, mode: 'direct',
     providerIds: [provider.id], modelIds: [model.id], modelSelection: 'selected', defaultModelId: model.id, note: '',
     ...(id === 'vscode' ? { vscodeSyncScope: 'managed' } : {}) } as ToolBinding));
   const getSecret = vi.fn(() => ({ apiKey: 'SYNTHETIC_DEEPSEEK_KEY' }));
   return { provider, model, bindings, getSecret, createManagedBackup: () => 'fixture.enc', listProviders: () => [provider], getProvider: () => provider,
-    listModels: () => [model], listBindings: () => bindings, gatewayKey: () => 'SYNTHETIC_GATEWAY_KEY' };
+    listModels: () => [model], listBindings: () => bindings };
 }
 
 const thinkingConfig = { apiType: 'chat-completions', thinking: true,
@@ -33,7 +33,7 @@ describe('VS Code DeepSeek Chat Completions configuration', () => {
     'https://api.deepseek.com/anthropic', 'https://api.deepseek.com/anthropic/v1/'])
     ('uses the official OpenAI endpoint from %s with original thinking levels', base => {
       const f = fixture(); f.provider.baseUrl = base;
-      const generated = JSON.parse(buildConfig(f, 'vscode', 18181, true).content)[0].models[0];
+      const generated = JSON.parse(buildConfig(f, 'vscode', true).content)[0].models[0];
       expect(generated).toMatchObject({ ...thinkingConfig, id: 'deepseek-flash', url: base.startsWith('https://api.deepseek.com/v1') ? 'https://api.deepseek.com/v1/chat/completions' : 'https://api.deepseek.com/chat/completions',
         toolCalling: true, vision: true, contextWindow: 1048576, maxOutputTokens: 393216,
         requestHeaders: { authorization: 'Bearer SYNTHETIC_DEEPSEEK_KEY' } });
@@ -53,28 +53,19 @@ describe('VS Code DeepSeek Chat Completions configuration', () => {
       f.model.reasoningEffortFormat = wireApi; f.model.adaptiveThinking = false;
       f.model.minThinkingBudget = 1024; f.model.maxThinkingBudget = 12000;
       const original = structuredClone(f.model);
-      expect(JSON.parse(buildConfig(f, 'vscode', 18181).content)[0].models[0]).toMatchObject(thinkingConfig);
+      expect(JSON.parse(buildConfig(f, 'vscode').content)[0].models[0]).toMatchObject(thinkingConfig);
       expect(f.model).toEqual(original);
     });
 
   it('preserves native Responses configuration for Codex and OpenCode', () => {
     const f = fixture(); const original = structuredClone(f.model);
-    buildConfig(f, 'vscode', 18181);
-    const codex = parseToml(buildConfig(f, 'codex', 18181).content) as any;
-    const openCode = JSON.parse(buildConfig(f, 'opencode', 18181).content);
+    buildConfig(f, 'vscode');
+    const codex = parseToml(buildConfig(f, 'codex').content) as any;
+    const openCode = JSON.parse(buildConfig(f, 'opencode').content);
     expect(codex.model).toBe('deepseek-flash');
     expect(codex.model_providers.modeldock).toMatchObject({ base_url: 'https://api.deepseek.com', wire_api: 'responses' });
-    expect(openCode.provider['modeldock-official-deepseek'].models['deepseek-flash'].provider.npm).toBe('@ai-sdk/openai');
+    expect(openCode.providers['modeldock-official-deepseek'].models['deepseek-flash'].package).toBe('@opencode/ai/providers/openai-compatible/responses');
     expect(f.model).toEqual(original);
-  });
-
-  it('keeps aggregate calls on the existing tool-scoped gateway without exporting the provider key', () => {
-    const f = fixture(); f.bindings[0].mode = 'aggregate';
-    const row = JSON.parse(buildConfig(f, 'vscode', 18181, true).content)[0];
-    expect(row.models[0]).toMatchObject({ ...thinkingConfig, id: 'local-flash', url: 'http://127.0.0.1:18181/tool/vscode/v1/chat/completions',
-      requestHeaders: { authorization: 'Bearer SYNTHETIC_GATEWAY_KEY' } });
-    expect(JSON.stringify(row)).not.toContain('SYNTHETIC_DEEPSEEK_KEY');
-    expect(f.getSecret).not.toHaveBeenCalled();
   });
 
   it.each(['thinking flag', 'None default'])('preserves an explicit disabled-thinking choice from %s', choice => {
@@ -88,16 +79,16 @@ describe('VS Code DeepSeek Chat Completions configuration', () => {
     expect(row).not.toHaveProperty('modelOptions');
   });
 
-  it('admits saved Messages models only for verified DeepSeek VS Code connections', () => {
+  it('supports native Messages and applies Chat projection only to verified DeepSeek models', () => {
     const f = fixture('messages');
     const foreign = { ...f.provider, id: 'foreign-source', baseUrl: 'https://synthetic.example' };
     const catalog = [f.model, { ...f.model, id: 'foreign-model', providerId: foreign.id },
       { ...f.model, id: 'unknown-model', upstreamId: 'unverified-model' }];
     const binding: ToolBinding = { ...f.bindings[0], providerIds: [f.provider.id, foreign.id], modelSelection: 'all', modelIds: [] };
-    expect(resolveBindingModels(binding, catalog, [f.provider, foreign]).map(model => model.id)).toEqual([f.model.id]);
+    expect(resolveBindingModels(binding, catalog, [f.provider, foreign]).map(model => model.id)).toEqual(catalog.map(model => model.id));
     expect(resolveBindingModels({ ...binding, id: 'opencode' }, catalog, [f.provider, foreign])).toEqual([]);
     expect(resolveBindingModels({ ...binding, modelSelection: 'selected', modelIds: [] }, catalog, [f.provider, foreign])).toEqual([]);
-    expect(resolveBindingModels(binding, catalog, [{ ...f.provider, enabled: false }, foreign])).toEqual([]);
+    expect(resolveBindingModels(binding, catalog, [{ ...f.provider, enabled: false }, foreign])).toEqual([catalog[1]]);
   });
 
   it.each([
@@ -119,20 +110,6 @@ describe('VS Code DeepSeek Chat Completions configuration', () => {
       expect(vsCodeModelConfig(f.model, f.provider.baseUrl, 'SYNTHETIC_KEY', f.provider)).toMatchObject({ apiType: 'responses' });
     });
 
-  it('does not apply API compatibility to a subscription or a native account adapter', () => {
-    const f = fixture(); f.provider.kind = 'codex';
-    expect(vsCodeModelConfig(f.model, f.provider.baseUrl, 'SYNTHETIC_KEY', f.provider)).toMatchObject({ apiType: 'responses' });
-    f.provider.kind = 'openai-compatible'; f.provider.nativeAdapter = 'jetbrains-central';
-    expect(vsCodeModelConfig(f.model, f.provider.baseUrl, 'SYNTHETIC_KEY', f.provider)).toMatchObject({ apiType: 'responses' });
-  });
-
-  it.each(['https://api.deepseek.com/anthropic', 'https://api.deepseek.com/anthropic/v1/'])
-    ('accepts the explicit official Anthropic override %s', claudeBaseUrl => {
-      const f = fixture(); f.provider.claudeBaseUrl = claudeBaseUrl;
-      expect(vsCodeModelConfig(f.model, f.provider.baseUrl, 'SYNTHETIC_KEY', f.provider))
-        .toMatchObject({ ...thinkingConfig, url: 'https://api.deepseek.com/chat/completions' });
-    });
-
   it('uses the original OpenAI base regardless of a Claude-only endpoint override', () => {
     const f = fixture(); f.provider.claudeBaseUrl = 'https://synthetic.example/anthropic';
     expect(vsCodeModelConfig(f.model, f.provider.baseUrl, 'SYNTHETIC_KEY', f.provider))
@@ -152,7 +129,7 @@ describe('VS Code DeepSeek Chat Completions configuration', () => {
       {"vendor":"customendpoint","name":"Personal","models":[{"id":"personal-model"}]},
       {"vendor":"customendpoint","name":"ModelDock · DeepSeek","models":[${JSON.stringify(oldModel)}]},
     ]`);
-    applyConfig(f, 'vscode', 18181, root, join(root, 'backups'), root);
+    applyConfig(f, 'vscode', root, join(root, 'backups'), root);
     const text = readFileSync(target, 'utf8'), rows = parseJsonc(text);
     expect(text).toContain("keep this user's comment");
     expect(rows).toHaveLength(2);

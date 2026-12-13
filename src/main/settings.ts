@@ -2,7 +2,6 @@ import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdir
 import { isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_SETTINGS, type AppSettings, type SettingsSnapshot } from '../shared/settings-types';
-import { validateProxyUrl } from './network-proxy';
 
 export interface SettingsStore {
   getManagedState<T>(key: string, fallback: T): T;
@@ -34,17 +33,13 @@ function validatePatch(raw: unknown, fromDisk = false): Partial<AppSettings> {
   const value = { ...raw };
   // Retired settings must not prevent an existing installation from opening.
   // Only a subsequent explicit save persists the current settings shape.
-  if (fromDisk) delete value.terminal;
+  if (fromDisk) for (const key of ['terminal', 'proxyUrl', 'autoStartGateway', 'gatewayPort']) delete value[key];
   if (Object.keys(value).some(key => !keys.has(key))) throw new Error('设置字段无效。');
   for (const [key, item] of Object.entries(value)) {
     if (key === 'theme') { if (!['system', 'light', 'dark'].includes(item as string)) throw new Error('主题选项无效。'); }
-    else if (key === 'proxyUrl') { validateProxyUrl(item); }
-    else if (key === 'gatewayPort') {
-      if (typeof item !== 'number' || !Number.isInteger(item) || item < 1024 || item > 65535) throw new Error('本地服务端口必须是 1024 至 65535 之间的整数。');
-    }
     else if (typeof item !== 'boolean') throw new Error('设置开关必须是布尔值。');
   }
-  return { ...value, ...('proxyUrl' in value ? { proxyUrl: validateProxyUrl(value.proxyUrl) } : {}) } as Partial<AppSettings>;
+  return value as Partial<AppSettings>;
 }
 
 /** Desktop Entry escaping is applied before Exec argument escaping; % must not become a field code. */

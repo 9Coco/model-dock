@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { lookupModelMetadata, lookupModelReasoningDefaults } from '../src/shared/model-metadata';
+import type { Provider } from '../src/shared/types';
+import { presetById } from '../src/shared/presets';
+import { documentedSupplierParameters, lookupModelMetadata, lookupModelReasoningDefaults } from '../src/shared/model-metadata';
 
 describe('documented model metadata defaults', () => {
   it.each([
@@ -85,8 +87,13 @@ describe('documented model metadata defaults', () => {
     expect(value.reasoningEffortFormat).toBe('responses');
     expect(value.sourceUrl).toContain('platform.kimi.ai');
   });
-  it('does not apply public API maxima to account subscriptions', () => {
-    for (const kind of ['codex', 'grok', 'copilot'] as const) expect(lookupModelMetadata('gpt-6.1-sol', { kind, baseUrl: 'https://api.openai.com/v1' }, 'responses')).toBeUndefined();
+  it('does not apply OpenCode Go limits to the general OpenCode API or a custom endpoint', () => {
+    const go: Provider = { id: 'go', kind: 'openai-compatible', presetId: 'opencode-go', name: 'OpenCode Go',
+      baseUrl: presetById('opencode-go')!.baseUrl, enabled: true, hasSecret: true, authStatus: 'ready', note: '' };
+    const model = { upstreamId: 'glm-5.3', wireApi: 'chat-completions' as const };
+    expect(documentedSupplierParameters(go, model)?.values).toMatchObject({ contextWindow: 1_000_000, maxOutputTokens: 131_072 });
+    expect(documentedSupplierParameters({ ...go, presetId: 'opencode', baseUrl: presetById('opencode')!.baseUrl }, model)).toBeUndefined();
+    expect(documentedSupplierParameters({ ...go, baseUrl: 'https://custom.example.test/v1' }, model)).toBeUndefined();
   });
   it('preserves separate Google input/output limits and excludes unsupported thinking levels', () => {
     const google = { kind: 'openai-compatible' as const, baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' };
@@ -100,6 +107,16 @@ describe('documented model metadata defaults', () => {
     expect(lookupModelMetadata('qwen3.7-max')?.vision).toBe(false);
     expect(lookupModelMetadata('qwen3.7-max-2026-06-08')?.vision).toBe(true);
     expect(lookupModelMetadata('qwen3.7-max-future')).toBeUndefined();
+  });
+  it('identifies Astra by its upstream ID and limits tool support to Responses', () => {
+    const provider = { kind: 'openai-compatible' as const, baseUrl: 'https://api.openai.com/v1' };
+    expect(lookupModelMetadata('gpt-6.3-astra', provider, 'responses')).toMatchObject({
+      contextWindow: 1_050_000, maxInputTokens: 922_000, maxOutputTokens: 128_000, tools: true, vision: true,
+      reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], reasoningDefaultsSource: 'official',
+      sourceUrl: 'https://developers.openai.com/api/docs/models/gpt-6.3-astra',
+    });
+    expect(lookupModelMetadata('openai/gpt-6.3-astra', provider, 'chat-completions')?.tools).toBe(false);
+    expect(lookupModelMetadata('gpt-6.3-astra-future', provider, 'responses')).toBeUndefined();
   });
   it('projects only compatible API efforts and protocol-specific tool support', () => {
     const openai = { kind: 'openai-compatible' as const, baseUrl: 'https://api.openai.com/v1' };
@@ -153,8 +170,8 @@ describe('documented model metadata defaults', () => {
     expect(lookupModelReasoningDefaults(id, provider, 'responses')).toMatchObject({ thinking: true,
       reasoningEfforts: ['low', 'high', 'max'], reasoningEffortFormat: 'responses', reasoningDefaultsSource: 'builtin' });
   });
-  it('keeps subscription reasoning fallback independent of public API limits', () => {
-    const provider = { kind: 'copilot' as const, baseUrl: '' };
+  it('keeps custom endpoint reasoning fallback independent of public API limits', () => {
+    const provider = { kind: 'openai-compatible' as const, baseUrl: 'https://custom.example.test/v1' };
     const fallback = lookupModelReasoningDefaults('gpt-6.1-sol', provider, 'responses')!;
     expect(fallback).toMatchObject({ thinking: true, reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], reasoningDefaultsSource: 'builtin' });
     for (const field of ['contextWindow', 'maxInputTokens', 'maxOutputTokens', 'vision', 'tools']) expect(fallback).not.toHaveProperty(field);

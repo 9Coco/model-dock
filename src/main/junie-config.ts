@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { ConfigPreview, Model, Provider, ProviderSecret, ToolBinding } from '../shared/types';
 import { resolveBindingModels } from '../shared/bindings';
-import { upstreamEndpoint } from './oauth';
+import { upstreamEndpoint } from './api-client';
 import { buildJunieAcpEntry, junieAcpTarget, mergeJunieAcp, readJunieAcpEntry, resolveJunieCommand, type JunieCommand } from './junie-acp';
 
 export interface JunieConfigStore {
@@ -16,7 +16,6 @@ export interface JunieConfigStore {
   listProviders?(): Provider[];
   getProvider?(id: string): Provider | undefined;
   getSecret?(id: string): ProviderSecret | undefined;
-  gatewayKey(): string;
   getManagedState?<T>(key: string, fallback: T): T;
   setManagedState?(key: string, value: unknown): void;
   createManagedBackup?(kind: string, value: unknown): string;
@@ -28,7 +27,6 @@ export interface JunieHistoryStore {
 }
 export interface JunieConfigOptions {
   junieHome?: string;
-  port?: number;
   /** Verified launcher injection for native adapters and isolated tests only. */
   junieCommand?: JunieCommand;
   /** Main-process transaction test seams, never accepted from renderer IPC. */
@@ -92,22 +90,19 @@ function selectedModels(store: JunieConfigStore): { binding: ToolBinding; provid
   return { binding, providers, models };
 }
 function profileFilename(modelId: string): string { return `modeldock-${createHash('sha256').update(modelId).digest('hex').slice(0, 24)}.json`; }
-function selection(store: JunieConfigStore, revealKey: boolean, port: number): { profile: JunieModelProfile; profiles: Record<string, JunieModelProfile> } | null {
+function selection(store: JunieConfigStore, revealKey: boolean): { profile: JunieModelProfile; profiles: Record<string, JunieModelProfile> } | null {
   const { binding, providers, models } = selectedModels(store);
   if (!models.length) return null;
   const chosen = models.find(model => model.id === binding.defaultModelId) ?? models[0];
-  const aggregate = binding.mode === 'aggregate';
   function toProfile(model: Model): JunieModelProfile {
     const provider = providers.find(source => source.id === model.providerId);
     if (!provider?.enabled || !provider.hasSecret || provider.authStatus !== 'ready') throw new Error('Junie 所选来源的凭据尚未就绪。');
-    const local = aggregate || provider.kind !== 'openai-compatible' || !!provider.nativeAdapter;
-    if (local && (!Number.isSafeInteger(port) || port < 1 || port > 65535)) throw new Error('Junie 本机入口端口无效。');
-    const id = local ? model.alias : model.upstreamId;
+    const id = model.upstreamId;
     assertId(id);
-    const key = revealKey ? local ? store.gatewayKey() : store.getSecret?.(provider.id)?.apiKey : local ? '__MODELDOCK_LOCAL_KEY__' : '__PROVIDER_API_KEY__';
+    const key = revealKey ? store.getSecret?.(provider.id)?.apiKey : '__PROVIDER_API_KEY__';
     if (!key || /[\x00-\x1f\x7f]/.test(key) || key.includes('${')) throw new Error('Junie 所选来源缺少有效的 API Key。');
     const route = model.wireApi === 'responses' ? '/responses' : '/chat/completions';
-    const base = local ? `http://127.0.0.1:${port}/tool/junie/v1` : openAiBaseUrl(provider.baseUrl);
+    const base = openAiBaseUrl(provider.baseUrl);
     return { id, baseUrl: upstreamEndpoint(base, route), apiType: model.wireApi === 'responses' ? 'OpenAIResponses' : 'OpenAICompletion', apiKey: key,
       displayName: model.displayName || model.upstreamId, providerName: provider.name,
       ...(Number.isSafeInteger(model.contextWindow) && model.contextWindow > 0 ? { maxContextLength: model.contextWindow } : {}) };
@@ -116,8 +111,8 @@ function selection(store: JunieConfigStore, revealKey: boolean, port: number): {
   const chosenProfile = profiles[profileFilename(chosen.id)];
   return { profile: { ...chosenProfile, displayName: `${chosenProfile.displayName} · ModelDock 默认` }, profiles };
 }
-export function buildJunieConfig(store: JunieConfigStore, revealKey = false, port = 18181, homeDirectory = homedir(), options: JunieConfigOptions = {}): ConfigPreview {
-  const targets = junieConfigTargets(homeDirectory, options), selected = selection(store, revealKey, port), profile = selected?.profile;
+export function buildJunieConfig(store: JunieConfigStore, revealKey = false, homeDirectory = homedir(), options: JunieConfigOptions = {}): ConfigPreview {
+  const targets = junieConfigTargets(homeDirectory, options), selected = selection(store, revealKey), profile = selected?.profile;
   const command = profile ? options.junieCommand ?? resolveJunieCommand(homeDirectory) : undefined;
   const acp = profile && command ? buildJunieAcpEntry(profileId, junieConfigDirectory(homeDirectory, options.junieHome), command) : undefined;
   const applyUnavailableReason = profile && !command ? launcherUnavailableReason : undefined;
@@ -125,7 +120,7 @@ export function buildJunieConfig(store: JunieConfigStore, revealKey = false, por
     ...(applyUnavailableReason ? { applyUnavailableReason } : {}),
     content: profile ? json({ config: { model: profileId }, profile, profiles: selected!.profiles, ...(acp ? { acp } : {}) }) : '',
     instructions: profile
-      ? `将默认模型写入 ${targets.profilePath}，只合并 ${targets.configPath} 的 model 字段；在 ${targets.acpPath} 添加独立的 Junie · ModelDock 代理，保留 IDE 其他代理和 MCP 设置。Junie 的 baseUrl 使用完整推理端点，Responses 与 Chat Completions 保持所选协议。全部所选模型分别写入 models/modeldock-*.json，可在 /model 中独立选择。modeldock.json 保留为当前默认模型的快捷配置，切换默认模型不会改动其他模型配置的标识。预览隐藏密钥，导出或应用时才写入所用 API Key；订阅令牌留在 ModelDock。终端使用 junie --model custom:modeldock 或在 /model 的 Custom 标签选择；IDE 在 AI Chat 选择 Junie · ModelDock 代理。项目 config.json、命令行和 Junie settings.json 可能影响最终选择；配置写入不代表实际推理已通过。${applyUnavailableReason ?? ''}`
+      ? `将默认模型写入 ${targets.profilePath}，只合并 ${targets.configPath} 的 model 字段；在 ${targets.acpPath} 添加独立的 Junie · ModelDock 代理，保留 IDE 其他代理和 MCP 设置。Junie 的 baseUrl 使用完整推理端点，Responses 与 Chat Completions 保持所选协议。全部所选模型分别写入 models/modeldock-*.json，可在 /model 中独立选择。modeldock.json 保留为当前默认模型的快捷配置，切换默认模型不会改动其他模型配置的标识。预览隐藏密钥，导出或应用时才写入所用 API Key。终端使用 junie --model custom:modeldock 或在 /model 的 Custom 标签选择；IDE 在 AI Chat 选择 Junie · ModelDock 代理。项目 config.json、命令行和 Junie settings.json 可能影响最终选择；配置写入不代表实际推理已通过。${applyUnavailableReason ?? ''}`
       : '移除仍属于 ModelDock 的 Junie 配置并恢复原有默认模型；保留其他模型、账号、MCP、Hooks 与用户设置。没有管理记录时不修改文件。',
   };
 }
@@ -243,7 +238,7 @@ function restore(store: HistoryStore, homeDirectory: string, options: JunieConfi
     [{ path: configPath, content: output }, { path: profilePath, content: before.beforeProfile }, { path: acpPath, content: outputAcp }, ...profiles.map(file => ({ path: file.path, content: file.before }))], before, null, options);
 }
 export function applyJunieConfig(store: JunieConfigStore, _backups: string, homeDirectory = homedir(), options: JunieConfigOptions = {}): string {
-  const state = historyStore(store), selected = selection(store, true, options.port ?? 18181);
+  const state = historyStore(store), selected = selection(store, true);
   if (!selected) return restore(state, homeDirectory, options);
   const { profile } = selected;
   const command = options.junieCommand ?? resolveJunieCommand(homeDirectory);

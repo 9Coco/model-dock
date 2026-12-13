@@ -47,7 +47,7 @@ export function ModelParameters({ api, provider, notify, onClose, onChanged }: {
   }
   return <Modal wide title="补全模型参数" subtitle={provider.name} onClose={() => { if (!saving) onClose(); }}>
     <div className="modal-body parameter-preview">
-      {provider.kind === 'openai-compatible' && provider.presetId === 'custom' && !provider.nativeAdapter && <label className="parameter-mode"><input type="checkbox" checked={includeManufacturer} disabled={saving} onChange={event => setIncludeManufacturer(event.target.checked)} />目录缺少参数时，参考同名模型的原厂规格</label>}
+      {provider.presetId === 'custom' && <label className="parameter-mode"><input type="checkbox" checked={includeManufacturer} disabled={saving} onChange={event => setIncludeManufacturer(event.target.checked)} />目录缺少参数时，参考同名模型的原厂规格</label>}
       {preview?.catalogError && <p role="status">本次使用本地字典。{preview.catalogError}</p>}
       {error && <p className="error" role="alert">{error}</p>}
       {!preview && !error && <p role="status">正在核对供应商目录与本地参数字典…</p>}

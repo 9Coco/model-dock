@@ -1,8 +1,10 @@
-# Contributing
+# 贡献指南
 
-Use Node.js 24.13 or newer and npm. Install the committed dependency tree with
-`npm ci`; optional local mirrors must not be hard-coded into the public lockfile.
-Read [AGENTS.md](AGENTS.md) and the [security policy](SECURITY.md) before changes.
+请先阅读 [AGENTS.md](AGENTS.md) 和 [安全报告流程](SECURITY.md)。ModelDock 负责将用户自己的 API 配置同步到客户端。修改适配器时，先明确目标客户端如何读取地址、密钥、模型 ID 和协议。
+
+## 本地检查
+
+使用 Node.js 24.13 或更新版本和 npm。按锁文件安装依赖，避免把本机镜像地址写入公共锁文件。
 
 ```sh
 npm ci
@@ -12,42 +14,19 @@ npm run build
 npm run verify:production
 ```
 
-The Windows/Linux CI matrix performs these checks from a fresh checkout.
-Changes to layout, icons or dialogs also need the isolated Electron smoke checks
-described in README. They use synthetic accounts and temporary profiles; a test
-must not inspect real authorization files or mutate installed client settings.
-Record native OS behavior and real-provider inference separately from unit or
-fixture results. A model directory or a quota response does not prove inference.
+涉及布局、图标或对话框时，按 [README](README.md) 运行隔离的 Electron 冒烟检查。分别记录单元测试、模拟上游、真实客户端加载和真实供应商调用的结果，以及尚未覆盖的系统和版本。
 
-## Changes and pull requests
+## 适配器与迁移
 
-Keep changes focused. Include the trigger, resulting behavior, checks and any
-remaining verification boundary. Use meaningful mock-upstream regressions for
-authorization, routing, cancellation and configuration preservation. Mark an
-incompatible schema or adapter change explicitly and explain migration behavior.
+- 附上目标产品版本、官方协议文档或固定源码版本。说明配置路径、环境变量、协议能力和脱敏样例的来源。
+- 测试只使用合成密钥、临时用户目录和模拟上游。在导入待测模块前隔离用户目录和客户端路径覆盖项。写入前核对解析后的目标属于本次测试。不要读取开发者的真实凭据或改动已安装客户端、系统启动项。
+- 添加用例覆盖密钥与协议匹配、空选择、同名模型、第三方配置保留、并发修改、失败恢复与撤销。对未知或损坏的配置格式拒绝写入。
+- 升级时保留用户原有数据。任何影响选中范围、默认模型或凭据去向的变化都应注明迁移规则。禁止启动时自动重放客户端配置。
 
-Submit contributions to the integrated distribution under GPL-3.0-or-later. Existing ModelDock portions retain their MIT grant in LICENSE-MIT. You must have the
-right to contribute them; clearly identify any third-party portions and keep
-their separate license and attribution instead of relabeling them as MIT.
+## 提交与许可
 
-Use descriptive commits such as `fix(auth): keep polling a pending device grant`
-or `docs(license): record third-party artwork provenance`. New repairs belong in
-new commits; do not force-push or rewrite published history without an explicit
-maintainer decision and a coordinated recovery plan.
+每项变更聚焦一个问题。拉取请求应说明触发条件、行为变化、验证过程和剩余限制。明确标注不兼容的数据库或适配器改动。提交说明可使用 `fix(vscode): preserve unrelated endpoints` 等格式。修复应使用新提交，未经维护者明确决定并协调恢复方案，不要强制推送或改写已发布历史。
 
-## Adapters, imports and third-party material
+向集成发行版贡献的内容采用 [GPL-3.0-or-later](LICENSE)。原 ModelDock 部分保留 [MIT 授权](LICENSE-MIT)。请确保有权贡献相关材料。复制或改编第三方代码和素材时，在 [第三方声明](THIRD_PARTY_NOTICES.md) 及对应清单中记录来源、固定版本、许可、文件哈希和改动，保留版权与署名。不要用项目许可替换第三方许可。
 
-Record the upstream product/version, fixed source revision or official protocol
-reference, fixture format and tested capabilities for an adapter or importer.
-Read external files as metadata only, preserve their bytes, and reject unknown
-layouts instead of guessing usage, model permissions or account identity.
-
-For copied or adapted code/assets, record source, license, local hash and changes
-in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the applicable manifest.
-Retain required copyright and permission notices. Do not present a branch-head
-comparison as an exact match to an older source revision, and do not apply
-ModelDock's MIT license over third-party Apache/CC-BY/MIT material.
-
-Keep real tokens, account caches, client databases, screenshots containing
-private data and local runtime profiles out of commits. Synthetic fixture values
-must be unmistakably synthetic. Report sensitive issues through SECURITY.md.
+提交前移除真实凭据、用户配置、客户端数据库、运行目录及含私人信息的截图。发现敏感问题请按 [安全报告流程](SECURITY.md) 处理。

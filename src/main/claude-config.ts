@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { ConfigPreview, Model, Provider, ProviderSecret, ToolBinding } from '../shared/types';
 import { bindingConnectionPolicy, resolveBindingModels } from '../shared/bindings';
-import { claudeConnectionKind, nativeClaudeBaseUrl, preferClaudeResponsesBridge } from '../shared/claude';
+import { nativeClaudeBaseUrl } from '../shared/claude';
 import { modelDisplayLabel } from '../shared/model-names';
 import { anthropicBaseUrl } from './anthropic-endpoint';
 
@@ -16,7 +16,6 @@ export interface ClaudeConfigStore {
   listProviders?(): Provider[];
   getProvider?(id: string): Provider | undefined;
   getSecret?(id: string): ProviderSecret | undefined;
-  gatewayKey(): string;
   getManagedState?<T>(key: string, fallback: T): T;
   setManagedState?(key: string, value: unknown): void;
   createManagedBackup?(kind: string, value: unknown): string;
@@ -28,7 +27,6 @@ export interface ClaudeConfigHistoryStore {
 }
 export interface ClaudeConfigOptions {
   claudeConfigDir?: string;
-  port?: number;
   /** 修改点：仅供主进程事务测试，不能由渲染进程传入。 */
   beforeCommit?: () => void;
   afterFileCommit?: (index: number, path: string) => void;
@@ -60,7 +58,7 @@ export function claudeHistoryKey(target: string): string {
   const normalized = process.platform === 'win32' ? resolve(target).toLowerCase() : resolve(target);
   return `tool-config:claude-code:${createHash('sha256').update(normalized).digest('hex')}`;
 }
-function selection(store: ClaudeConfigStore, revealKey: boolean, port: number): { binding: ToolBinding; env: Record<string, string>; model: string; authMode: 'api-key' | 'bearer'; localManaged: boolean; disableThinking: boolean; aggregate: boolean; availableModels: string[]; modelPicker: ClaudeModelPicker } | null {
+function selection(store: ClaudeConfigStore, revealKey: boolean): { binding: ToolBinding; env: Record<string, string>; model: string; authMode: 'api-key' | 'bearer'; availableModels: string[]; modelPicker: ClaudeModelPicker } | null {
   const binding = store.listBindings().find(item => item.id === 'claude-code');
   if (!binding) throw new Error('找不到 Claude Code 的配置。');
   if (!binding.enabled) return null;
@@ -68,62 +66,46 @@ function selection(store: ClaudeConfigStore, revealKey: boolean, port: number): 
   const providers = store.listProviders?.() ?? (store.getProvider ? [...new Set(binding.providerIds ?? allModels.map(model => model.providerId))].flatMap(id => { const provider = store.getProvider!(id); return provider ? [provider] : []; }) : undefined);
   const models = resolveBindingModels(binding, allModels, providers);
   const requestedProviderIds = [...new Set(binding.providerIds ?? models.map(model => model.providerId))];
-  const aggregate = binding.mode === 'aggregate';
-  if (!aggregate && requestedProviderIds.length !== 1) throw new Error('Claude Code 单一来源模式必须选择恰好一个模型来源。');
-  // 修改点：聚合只发布实际解析出的启用模型；禁用来源或精确范围之外的来源不阻断其他模型。
-  const resolvedProviderIds = new Set(models.map(model => model.providerId));
-  const providerIds = aggregate ? requestedProviderIds.filter(id => resolvedProviderIds.has(id)) : requestedProviderIds;
-  const selectedProviders = providerIds.map(id => store.getProvider?.(id) ?? providers?.find(item => item.id === id));
-  if (selectedProviders.some(provider => !provider || !provider.enabled)) throw new Error('Claude Code 需要已启用的模型来源。');
-  if (selectedProviders.some(provider => provider?.messagesAuth !== undefined && !['api-key', 'bearer'].includes(provider.messagesAuth))) throw new Error('Claude Code Messages 鉴权方式无效。');
-  const provider = selectedProviders[0]!;
-  if (!models.length) throw new Error('Claude Code 需要至少一个可用模型，请先添加并选择模型。');
-  const policy = bindingConnectionPolicy(binding, allModels, providers);
-  const localManaged = binding.mode === 'aggregate';
-  if (!localManaged && policy.groups[0]?.connection !== 'direct-api') throw new Error('Claude Code 直连需要原生 Messages API；订阅或其他协议请使用聚合接口。');
-  if (localManaged && selectedProviders.some(provider => models.some(model => model.providerId === provider!.id) && (!provider!.hasSecret || provider!.authStatus !== 'ready'))) throw new Error('Claude Code 所选来源的凭据尚未就绪，请先保存 API Key 或完成订阅授权。');
-  if (localManaged && (!Number.isSafeInteger(port) || port < 1 || port > 65535)) throw new Error('Claude Code 本机入口端口无效。');
-  const authMode = !localManaged && provider.messagesAuth === 'api-key' ? 'api-key' : 'bearer';
+  if (requestedProviderIds.length !== 1) throw new Error('Claude Code 单一来源模式必须选择恰好一个模型来源。');
+  const provider = providers?.find(item => item.id === requestedProviderIds[0]);
+  if (!provider?.enabled || provider.kind !== 'openai-compatible') throw new Error('Claude Code 需要已启用的模型来源。');
+  if (provider.messagesAuth !== undefined && !['api-key', 'bearer'].includes(provider.messagesAuth)) throw new Error('Claude Code Messages 鉴权方式无效。');
+  if (!models.length || bindingConnectionPolicy(binding, allModels, providers).groups[0]?.connection !== 'direct-api') throw new Error('Claude Code 需要至少一个可用的原生 Messages 模型。');
+  const authMode = provider.messagesAuth === 'api-key' ? 'api-key' : 'bearer';
   const chosen = binding.defaultModelId ? models.find(model => model.id === binding.defaultModelId) : models[0];
   if (!chosen) throw new Error('Claude Code 默认模型必须属于所选来源的可用模型。');
-  const model = localManaged ? chosen.alias : chosen.upstreamId;
+  const model = chosen.upstreamId;
   if (!model.trim() || /[\x00-\x1f\x7f]/.test(model)) throw new Error('Claude Code 模型标识无效。');
-  const key = localManaged ? revealKey ? store.gatewayKey() : '__MODELDOCK_LOCAL_KEY__' : revealKey ? store.getSecret?.(provider.id)?.apiKey : '__PROVIDER_API_KEY__';
-  if (!key || typeof key !== 'string') throw new Error(localManaged ? 'Claude Code 本机入口凭据无效。' : 'Claude Code 直连供应商尚未填写 API Key。');
+  const key = revealKey ? store.getSecret?.(provider.id)?.apiKey : '__PROVIDER_API_KEY__';
+  if (!key || typeof key !== 'string') throw new Error('Claude Code 直连供应商尚未填写 API Key。');
   // 修改点：Claude 原生 SDK 会追加 /v1/messages；只剥离末尾 /v1，保留套餐专属路径。
   // 修改点：推理测试和客户端必须使用同一鉴权头，不同时写入两套凭据触发原生身份冲突。
-  const env: Record<string, string> = { ANTHROPIC_BASE_URL: localManaged ? `http://127.0.0.1:${port}/tool/claude-code` : anthropicBaseUrl(nativeClaudeBaseUrl(provider) ?? provider.baseUrl), [authMode === 'api-key' ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN']: key };
+  const env: Record<string, string> = { ANTHROPIC_BASE_URL: anthropicBaseUrl(nativeClaudeBaseUrl(provider) ?? provider.baseUrl), [authMode === 'api-key' ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN']: key };
   for (const name of modelEnvKeys) env[name] = model;
-  // 修改点：全部为原生 Messages 的聚合保留 thinking；混合 OpenAI 模型不能保证签名格式，关闭客户端对应协议。
-  const disableThinking = localManaged && models.some(model => {
-    const source = selectedProviders.find(item => item?.id === model.providerId)!;
-    return claudeConnectionKind(source, [model]) === 'local-managed' || preferClaudeResponsesBridge(source, model);
-  });
-  if (disableThinking) { env.MAX_THINKING_TOKENS = '0'; env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING = '1'; env.CLAUDE_CODE_DISABLE_THINKING = '1'; }
   // 修改点：隐私选择独立保留，取消来源或还原模型配置时不重新开启遥测。
   // 该开关按“非空”判断，不能用字符串 0/false 关闭，取消勾选时必须删除。
   if (binding.claudeDisableTelemetry !== false) env[telemetryKey] = '1';
   // 修改点：直连也发布供应商的真实模型 ID，SDK 模型发现不能只依靠默认模型和角色映射。
-  const modelId = (item: Model) => aggregate ? item.alias : item.upstreamId;
+  const modelId = (item: Model) => item.upstreamId;
   const options = models.filter((item, index) => models.findIndex(other => modelId(other) === modelId(item)) === index)
-    .map(item => ({ model: modelId(item), label: modelDisplayLabel(item, selectedProviders.find(source => source?.id === item.providerId)) }));
+    .map(item => ({ model: modelId(item), label: modelDisplayLabel(item, provider) }));
   if (options.some(item => !item.model.trim() || /[\x00-\x1f\x7f]/.test(item.model))) throw new Error('Claude Code 模型标识无效。');
-  return { binding, env, model, authMode, localManaged, disableThinking, aggregate,
+  return { binding, env, model, authMode,
     availableModels: options.map(item => item.model), modelPicker: { options, replaceBuiltInOptions: true } };
 }
 
-export function buildClaudeConfig(store: ClaudeConfigStore, revealKey = false, port = 18181): ConfigPreview {
-  const selected = selection(store, revealKey, port);
+export function buildClaudeConfig(store: ClaudeConfigStore, revealKey = false): ConfigPreview {
+  const selected = selection(store, revealKey);
   return { filename: 'modeldock-claude-code.json', canApply: true,
     content: JSON.stringify(selected ? { model: selected.model, env: selected.env, availableModels: selected.availableModels, modelPicker: selected.modelPicker } : {}, null, 2),
     instructions: selected
-      ? (selected.localManaged ? `Claude Code CLI 通过 ModelDock 本机入口使用所选${selected.aggregate ? '聚合模型' : '单一来源'}。原生 Messages 模型按原协议转发，其他模型在本机转换为 Chat Completions 或 Responses 协议；API 密钥与订阅 OAuth 凭据留在主进程，仅将固定本机密钥写入工具。使用时需保持 ModelDock 入口运行。${selected.disableThinking ? '兼容桥关闭客户端 thinking 协议，不限制上游模型自身的推理；原生 Anthropic 服务端工具等专属能力不能由此保证。' : '全部所选模型使用原生 Messages 转发，保留客户端 thinking 设置。'}` : 'Claude Code CLI 使用单个 API 供应商的 Anthropic Messages 原生兼容入口；千问、火山与 DeepSeek 使用各自协议专属地址并复用已保存的 API Key，其他工具的 OpenAI 地址保持原值。')
+      ? 'Claude Code TUI 使用单个 API 供应商的 Anthropic Messages 原生兼容入口。千问、火山与 DeepSeek 使用各自协议专属地址并复用已保存的 API Key，其他工具的 OpenAI 地址保持原值。'
         + (selected.authMode === 'api-key' ? '鉴权使用 ANTHROPIC_API_KEY 对应的 x-api-key 请求头；原生交互模式可能要求首次确认 API Key。' : '鉴权使用 ANTHROPIC_AUTH_TOKEN 对应的 Authorization: Bearer 请求头。')
-        + '服务地址标准化为 SDK 追加 /v1/messages 前的根地址；默认模型与 Sonnet、Opus、Haiku、子代理角色均使用所选' + (selected.localManaged ? '本机模型别名。' : '真实上游 ID。')
-        + '已启用模型写入 availableModels 与 modelPicker，可用 /model 切换；直连使用真实上游 ID，聚合使用本机别名。模型选择器要求 Claude Code v2.1.242 或更高版本，旧版可用 /model <模型 ID> 或 --model 切换。'
+        + '服务地址标准化为 SDK 追加 /v1/messages 前的根地址；默认模型与 Sonnet、Opus、Haiku、子代理角色均使用所选真实上游 ID。'
+        + '已启用模型写入 availableModels 与 modelPicker，可用 /model 切换。模型选择器要求 Claude Code v2.1.242 或更高版本，旧版可用 /model <模型 ID> 或 --model 切换。'
         + '预览隐藏密钥，导出或应用才写入所用凭据。同步仅合并用户 settings.json，不修改登录、权限、Hooks、MCP 或插件。冲突的另一种鉴权变量、OAuth、云供应商开关及 apiKeyHelper 会暂时移除并保存恢复记录；取消来源会恢复此前未被外部修改的字段。'
         + (selected.binding.claudeDisableTelemetry === false ? '当前未启用非必要联网关闭总开关，其他独立隐私选项保留。' : '默认关闭遥测、错误上报、反馈等非必要联网，并关闭自动更新；这不停止供应商模型请求，也不改变 WebFetch 域名安全检查。')
-        + '重启 Claude Code 后用 /status 核对地址、凭据来源和模型。VS Code 内置 Claude 智能体会缓存凭据和模型列表，同步后按 Ctrl+Shift+P，运行 Developer: Restart Local Agent Host 重启代理主机以重新读取配置；仅 Reload Window 不保证刷新共用代理主机。Anthropic 官方 VS Code 扩展还需在 claudeCode.environmentVariables 设置凭据，Claude Desktop 本机 Code 会话共用用户设置，远端会话需在执行端配置。项目、托管设置、命令行以及继承环境可能影响最终配置，JSON 合并不能保证所有运行环境。'
+        + '重启 Claude Code 后用 /status 核对地址、凭据来源和模型。项目、托管设置、命令行以及继承环境可能影响最终配置。'
       : '取消来源会撤销仍属于 ModelDock 的路由与模型字段，恢复其原值；用户后续修改、登录、权限、Hooks、MCP 和隐私设置保留。没有管理记录时不修改现有配置。',
   };
 }
@@ -212,7 +194,7 @@ export function applyClaudeConfig(store: ClaudeConfigStore, backups: string, hom
   if (!store.getManagedState || !store.setManagedState || !store.createManagedBackup) throw new Error('Claude Code 同步需要安全的配置恢复记录存储，未修改原文件。');
   const stateStore = store as ClaudeConfigStore & ClaudeConfigHistoryStore;
   const target = join(claudeConfigDirectory(homeDirectory, options.claudeConfigDir), 'settings.json');
-  const selected = selection(store, true, options.port ?? 18181), history = readHistory(stateStore, target);
+  const selected = selection(store, true), history = readHistory(stateStore, target);
   const original = readFile(target), settings = parseSettings(original);
   if (!selected) {
     if (!history) return target;
@@ -223,17 +205,14 @@ export function applyClaudeConfig(store: ClaudeConfigStore, backups: string, hom
   }
   const next: ClaudeHistory = { version: 1, target, envWasPresent: history?.envWasPresent ?? Object.hasOwn(settings, 'env'), fields: {} };
   const desired = new Map<string, Value>([['model', { present: true, value: selected.model }], ['apiKeyHelper', { present: false }]]);
-  // 修改点：两种模式都更新模型选择器，原有列表只在取消来源时按管理记录恢复。
+  // 修改点：更新模型选择器，原有列表只在取消来源时按管理记录恢复。
   for (const field of pickerRootKeys) desired.set(field, { present: true, value: selected[field] });
   for (const key of envKeys) desired.set(`env.${key}`, Object.hasOwn(selected.env, key) ? { present: true, value: selected.env[key] } : { present: false });
   for (const key of bridgeEnvKeys) {
     const field = `env.${key}`;
-    if (selected.disableThinking) desired.set(field, { present: true, value: selected.env[key] });
-    else {
-      // 修改点：从桥接切回原生兼容接口时恢复用户原 thinking 配置，不让桥接限制残留。
-      const saved = history?.fields[field];
-      if (saved && equalValue(fieldValue(settings, field), saved.applied)) writeField(settings, field, saved.before);
-    }
+    // Release only legacy thinking overrides which are still ours.
+    const saved = history?.fields[field];
+    if (saved && equalValue(fieldValue(settings, field), saved.applied)) writeField(settings, field, saved.before);
   }
   for (const [field, applied] of desired) {
     const current = fieldValue(settings, field), previous = history?.fields[field];

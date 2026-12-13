@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { runtimeFiles, verifyByokCode, verifyByokFile } from './byok-release.mjs';
 import { dirname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractFile, getRawHeader, listPackage, statFile } from '@electron/asar';
@@ -9,17 +9,6 @@ import { NtExecutable, NtExecutableResource } from 'resedit';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const digest = value => createHash('sha256').update(value).digest('hex');
-const fixtureSymbols = [
-  'verifyModelMetadata', 'model-metadata-validation.json',
-  'verifyCompactUi', 'verifySidebarScroll', 'verifyGatewayStartup', 'createGatewayStartupSmokeVault', 'gateway-startup-ready.json', 'authQuotaFixture',
-  'SYNTHETIC_COPILOT_QUOTA_TOKEN', 'MOCK_ACCESS_AUTH_NETWORK',
-  'verifyContextMenus', 'context-menu-validation.json', 'synthetic-context-menu-key',
-  'verifyOpenCodeDesktop', 'opencode-desktop-validation.json', 'synthetic-desktop-smoke-key', 'verifyRelaySubscriptions', 'relay-subscriptions-validation.json', 'synthetic-trae-relay-key', 'synthetic-jetbrains-relay-key',
-  'verifyNavigationConsolidation', 'navigation-consolidation-validation.json', 'synthetic-navigation-api-key',
-  'observeWindowPresentation', 'window-presentation-validation.json', 'probe-focus-request',
-  'verifySidebarLayout', 'sidebar-layout-validation.json', 'synthetic-sidebar-layout-key', 'revealSmokeNavigationTarget',
-  'verifyRelayClientImport', 'relay-client-import-validation.json', 'synthetic-relay-import-manual-key', 'qa-relay-client-import-stage', 'PRIVATE_RELAY_IMPORT', 'qa-relay-quota-mode', 'PRIVATE_RELAY_QUOTA_TOKEN_RAW_BODY', 'verifyRelayQuota', 'relay-quota-validation.json', 'PRIVATE_RELAY_QUOTA_MANUAL_KEY', 'createJetBrainsIdeFixture', 'verifyJetBrainsIdeImport', 'qa-jetbrains-ide-mode', 'PRIVATE_JETBRAINS_IDE_GRAZIE_TOKEN', 'jetbrains-ide-import-validation.json',
-];
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -68,25 +57,27 @@ function verifyPackage(directory) {
   assert(marker.version === 1 && marker.mode === 'production' && marker.entry === 'main.cjs'
     && marker.sha256 === digest(main), 'Packaged production build fingerprint is invalid.');
 
+  for (const file of readdirSync(resources, { recursive: true })) verifyByokFile(file);
   for (const name of names) {
-    assert(!/(?:^|\/)main-(?:smoke|dev)\.cjs(?:\.map)?$/.test(name),
-      `Development or test entry is present in the package: ${name}`);
-    // Match the established production boundary: Electron runtime source maps
-    // are forbidden; renderer maps currently remain enabled in vite.config.ts.
-    assert(!(name.startsWith('dist-electron/') && name.endsWith('.map')),
-      `Electron source map is present in the package: ${name}`);
-    if (name.startsWith('dist-electron/') && name.endsWith('.cjs')) {
-      const contents = readPackedFile(name).toString('utf8');
-      for (const symbol of fixtureSymbols) assert(!contents.includes(symbol),
-        `Test implementation is present in the package: ${symbol}`);
+    verifyByokFile(name);
+    if (/^dist(?:-electron)?\/.*\.(?:cjs|mjs|js)$/.test(name)) {
+      verifyByokCode(name, readPackedFile(name).toString('utf8'));
     }
   }
-  readPackedFile('dist/index.html');
+  const expected = runtimeFiles.map(name => 'dist-electron/' + name);
+  const renderer = join(root, 'dist');
+  for (const item of readdirSync(renderer, { recursive: true, withFileTypes: true })) {
+    if (item.isFile()) expected.push(join(item.parentPath, item.name).slice(root.length + 1).replaceAll('\\', '/'));
+  }
+  for (const file of expected) {
+    assert(digest(readPackedFile(file)) === digest(readOrdinaryFile(join(root, file))),
+      'Packaged entry differs from the current production build: ' + file);
+  }
 
   for (const name of ['LICENSE', 'LICENSE-MIT', 'THIRD_PARTY_NOTICES.md']) {
     verifyCopiedFile(join(root, name), join(resources, 'licenses/modeldock', name));
   }
-  for (const category of ['tool-icons', 'material-symbols']) {
+  for (const category of ['tool-icons', 'material-symbols', 'model-series-icons']) {
     const source = join(root, 'src/renderer/assets', category);
     const files = readdirSync(source).filter(name => /^LICENSE-.*\.txt$/.test(name)
       || name === 'NOTICE.md' || name === 'manifest.json');
@@ -96,48 +87,10 @@ function verifyPackage(directory) {
   for (const name of ['modeldock.png', 'modeldock-tray.png', 'modeldock.ico', 'modeldock.svg']) {
     verifyCopiedFile(join(root, 'assets', name), join(resources, 'icons', name));
   }
-  assert(!existsSync(join(resources, 'trae-bridge')), 'Removed client bridge is present in the package.');
-  assert(!names.some(name => name.startsWith('assets/trae-bridge/')), 'Removed client bridge is present inside ASAR.');
-
-  const networkSource = join(root, 'resources/flowbridge');
-  const networkOutput = join(resources, 'flowbridge');
-  const verifyNetworkFile = name => verifyCopiedFile(join(networkSource, name), join(networkOutput, name));
-  for (const name of ['bridge.py', 'signal_core.py', 'manifest.json', 'LICENSE', 'windows/install-network.ps1', 'windows/network-payload.json',
-    'termux/termux-hotspot-proxy.sh', 'windows/THIRD-PARTY-NOTICES.md',
-    'linux/relay.py', 'linux/connectivity.py', 'linux/tun_client.py']) verifyNetworkFile(name);
-  for (const name of readdirSync(join(networkSource, 'windows'))) {
-    if (name.endsWith('.py') && !name.startsWith('test_')) verifyNetworkFile(join('windows', name));
-  }
-  assertOrdinaryFile(join(networkOutput, 'python/python.exe'));
-  const payload = readOrdinaryFile(join(networkOutput, 'windows/network-payload.json'));
-  assert(readOrdinaryFile(join(networkOutput, 'windows/network_access.py')).toString('utf8').includes("PAYLOAD_SHA256 = '" + digest(payload) + "'"), 'Network task payload manifest differs from the pinned version.');
-  for (const [name, hash] of Object.entries(JSON.parse(payload))) {
-    assert(digest(readOrdinaryFile(join(networkOutput, name))) === hash, 'Network task payload checksum mismatch: ' + name);
-  }
-  if (process.platform === 'win32') {
-    const stage = mkdtempSync(join(tmpdir(), 'modeldock-install-check-'));
-    try {
-      const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-      execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-        join(root, 'scripts/verify-windows-install.ps1'), networkOutput, stage], { stdio: 'inherit', windowsHide: true });
-    } finally {
-      rmSync(stage, { recursive: true, force: true });
-    }
-  }
-  for (const name of readdirSync(join(networkSource, 'python'))) verifyNetworkFile(join('python', name));
-  const core = JSON.parse(readOrdinaryFile(join(networkSource, 'tools/windows-core.json')).toString('utf8'));
-  for (const name of ['sing-box.exe', 'wintun.dll', 'LICENSE-wintun.txt', 'verified.json']) {
-    verifyNetworkFile(join('vendor', `sing-box-${core.version}-windows-amd64`, name));
-  }
-  readPackedFile('dist-electron/network-mini-preload.cjs');
-
   const wasmName = 'node_modules/sql.js/dist/sql-wasm.wasm';
   assert(names.includes(wasmName) && statFile(archive, normalize(wasmName), false).unpacked === true,
     'SQL WASM must be present in app.asar.unpacked.');
   verifyCopiedFile(join(root, wasmName), join(resources, 'app.asar.unpacked', wasmName));
-
-  assert(!names.includes('dist-electron/central-pi-extension.mjs'), 'Removed external relay extension is present in the package.');
-  assert(!existsSync(join(resources, 'trae-native-relay')), 'Removed Python relay runtime is present in the package.');
 
   const executable = join(directory, 'ModelDock.exe');
   assertOrdinaryFile(executable);
@@ -153,7 +106,7 @@ function verifyPackage(directory) {
   execFileSync(process.execPath, [join(root, 'scripts/verify-exe-icon.mjs'), executable],
     { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   console.log(JSON.stringify({ windowsPackageVerified: true, version: manifest.version,
-    directory, productionEntryVerified: true, resourcesVerified: true, nativeGatewayAdaptersVerified: true,
+    directory, productionEntryVerified: true, resourcesVerified: true, directByokOnly: true,
     iconVerified: true, embeddedAsarIntegrityVerified: true }));
 }
 

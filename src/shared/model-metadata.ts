@@ -104,18 +104,14 @@ type Parameters = Partial<Pick<Model, ModelDraftParameterField>>;
 type CatalogModel = Pick<Model, 'wireApi' | 'upstreamId'>;
 
 function supplierGroup(provider: Provider, wire: WireApi): keyof typeof supplierSpecs | undefined {
-  if (provider.nativeAdapter) return undefined;
   const base = canonicalBase(provider.baseUrl);
   const preset = presetById(provider.presetId);
   if (!preset || preset.kind !== provider.kind || preset.baseUrl !== base) return;
-  switch (provider.kind) {
-    case 'codex': case 'grok': return wire === 'responses' ? provider.kind : undefined;
-    case 'copilot': case 'opencode-go': return wire !== 'messages' ? provider.kind : undefined;
-    case 'openai-compatible': return preset.id === 'qwen-token' && wire === 'chat-completions' ? 'qwen-token' : undefined;
-  }
+  if (wire === 'chat-completions' && preset.id === 'qwen-token') return 'qwen-token';
+  if (wire !== 'messages' && preset.id === 'opencode-go') return 'opencode-go';
 }
 
-function subscriptionParameters(provider: Provider, model: CatalogModel) {
+function presetParameters(provider: Provider, model: CatalogModel) {
   const scope = supplierGroup(provider, model.wireApi);
   if (!scope) return;
   const group = supplierSpecs[scope];
@@ -129,9 +125,9 @@ function subscriptionParameters(provider: Provider, model: CatalogModel) {
 
 /** Bulk updates use only published fields for this supplier, model ID and protocol. */
 export function documentedSupplierParameters(provider: Provider, model: CatalogModel, includeManufacturer = false) {
-  const subscription = subscriptionParameters(provider, model);
-  if (subscription) return subscription;
-  if (provider.nativeAdapter || provider.kind !== 'openai-compatible') return;
+  const parameters = presetParameters(provider, model);
+  if (parameters) return parameters;
+  if (provider.kind !== 'openai-compatible') return;
   const base = canonicalBase(provider.baseUrl);
   const { record } = resolveRecord(model.upstreamId, provider);
   if (!record || record.supportedWireApis && !record.supportedWireApis.includes(model.wireApi)) return;

@@ -50,16 +50,25 @@ describe('persistent diagnostic metadata', () => {
     expect(snapshot.entries[1].context.durationMs).toBe(13);
   });
 
-  it('keeps historical records readable without recognizing removed tool metadata', () => {
+  it.each(['trae', 'dsh', 'air', 'rider'])('keeps historical records readable without recognizing retired tool %s', retired => {
     const f = fixture();
     f.log.write('info', 'app.start');
-    writeFileSync(f.file, JSON.stringify(entry({ operation: 'applyConfig', toolId: 'trae', statusCode: 200 })) + '\n', { mode: 0o600 });
+    writeFileSync(f.file, JSON.stringify(entry({ operation: 'applyConfig', toolId: retired, statusCode: 200 })) + '\n', { mode: 0o600 });
     const historical = new DiagnosticsLog(f.root).query().entries;
     expect(historical).toHaveLength(1);
     expect(historical[0].context).toMatchObject({ operation: 'applyConfig', statusCode: 200 });
     expect(historical[0].context.toolId).toBeUndefined();
     f.log.write('info', 'config.apply', undefined, { operation: 'applyConfig', toolId: 'codex' });
     expect(f.log.query().entries[0].context.toolId).toBe('codex');
+  });
+  it('filters retired IPC and network ownership metadata out of historical diagnostics', () => {
+    const f = fixture();
+    f.log.write('info', 'app.start');
+    const old = entry({ operation: 'startGateway', stage: 'gateway', port: 18181, autoStart: true, statusCode: 200 });
+    writeFileSync(f.file, JSON.stringify(old) + '\n', { mode: 0o600 });
+    const log = new DiagnosticsLog(f.root);
+    expect(log.query().entries[0].context).toEqual({ statusCode: 200 });
+    expect(log.exportText()).not.toContain('startGateway');
   });
   it('creates a missing data directory without exposing new folders', () => {
     const f = fixture(), data = join(f.root, 'new-data', 'profile');
@@ -70,7 +79,7 @@ describe('persistent diagnostic metadata', () => {
 
   it('rotates within a fixed total file budget and reads archived records after restart', () => {
     const f = fixture({ maxFileBytes: 768, retention: 3 });
-    for (let index = 0; index < 35; index++) f.log.write('info', 'gateway.request', undefined, { statusCode: 200, durationMs: index, operation: 'request' });
+    for (let index = 0; index < 35; index++) f.log.write('info', 'connection.response', undefined, { statusCode: 200, durationMs: index, operation: 'testProvider' });
     const files = readdirSync(f.directory);
     expect(files.sort()).toEqual(['diagnostics.1.jsonl', 'diagnostics.2.jsonl', 'diagnostics.jsonl']);
     for (const file of files) expect(statSync(join(f.directory, file)).size).toBeLessThanOrEqual(768);
@@ -150,12 +159,12 @@ describe('diagnostic privacy boundaries', () => {
     f.log.write('error', 'operation.failed', undefined, {
       operation: 'testProvider', providerId: randomUUID(), traceId: randomUUID(), modelId: secret,
       endpoint: 'https://username:password@api.example.test/customer/private-prompt/v1/responses?api_key=sk-private#private-content',
-      outcome: 'authentication', stage: 'token-exchange', errorName: 'Error', networkCode: 'ECONNRESET',
+      outcome: 'authentication', stage: 'inference', errorName: 'Error', networkCode: 'ECONNRESET',
       authorization: secret, body: { prompt: 'private user message' }, headers: { cookie: secret }, error: new Error(secret),
-      unknown: 'request-secret', projectFrames: ['/home/user/private.ts:1:1', 'src/main/oauth.ts:22:7'],
+      unknown: 'request-secret', projectFrames: ['/home/user/private.ts:1:1', 'src/main/api-client.ts:22:7'],
     } as DiagnosticContext);
     const raw = readFileSync(f.file, 'utf8'), queried = f.log.query().entries[0];
-    expect(queried.context).toMatchObject({ operation: 'testProvider', endpoint: 'https://api.example.test/responses', outcome: 'authentication', networkCode: 'ECONNRESET', projectFrames: ['src/main/oauth.ts:22:7'] });
+    expect(queried.context).toMatchObject({ operation: 'testProvider', endpoint: 'https://api.example.test/responses', outcome: 'authentication', networkCode: 'ECONNRESET', projectFrames: ['src/main/api-client.ts:22:7'] });
     expect(queried.context.modelId).toBeUndefined();
     for (const value of [secret, 'username', 'password', 'private-prompt', 'private-content', 'private user message', 'request-secret']) { expect(raw).not.toContain(value); expect(f.log.exportText()).not.toContain(value); }
   });
@@ -172,13 +181,13 @@ describe('diagnostic privacy boundaries', () => {
 
   it('revalidates records from modified log files and never exports untrusted extra fields', () => {
     const f = fixture();
-    const safe = entry({ statusCode: 401, providerId: 'sk-dangerous', authorization: 'private-header', endpoint: 'https://user:private-password@api.example.test/private-response?key=private-key', operation: 'login', stage: 'oauth' }, { unexpected: 'private-field' });
+    const safe = entry({ statusCode: 401, providerId: 'sk-dangerous', authorization: 'private-header', endpoint: 'https://user:private-password@api.example.test/private-response?key=private-key', operation: 'testProvider', stage: 'inference' }, { unexpected: 'private-field' });
     writeFileSync(f.file, JSON.stringify(safe) + '\n' + JSON.stringify(entry({}, { message: 'private model output' })) + '\n' + 'malformed-private-data\n' + JSON.stringify(entry({}, { event: 'private-event' })) + '\n', { mode: 0o600 });
     const snapshot = f.log.query();
     expect(snapshot.available).toBe(true);
     expect(snapshot.message).toContain('已跳过');
     expect(snapshot.entries).toHaveLength(1);
-    expect(snapshot.entries[0].context).toEqual({ operation: 'login', stage: 'oauth', statusCode: 401, endpoint: 'https://api.example.test/[redacted]' });
+    expect(snapshot.entries[0].context).toEqual({ operation: 'testProvider', stage: 'inference', statusCode: 401, endpoint: 'https://api.example.test/[redacted]' });
     const exported = f.log.exportText();
     for (const secret of ['private-header', 'private-password', 'private-response', 'private-key', 'private-field', 'private model output', 'private-event', 'malformed-private-data', 'sk-dangerous']) expect(exported).not.toContain(secret);
   });
@@ -241,8 +250,8 @@ describe('diagnostic privacy boundaries', () => {
     expect(sanitizeDiagnosticEndpoint('https://user:password@api.example.test/v1/responses?token=private#secret')).toBe('https://api.example.test/responses');
     expect(sanitizeDiagnosticEndpoint('https://api.example.test/private-request-and-token')).toBe('https://api.example.test/[redacted]');
     expect(sanitizeDiagnosticEndpoint('/v1/chat/completions?api_key=private#hash')).toBe('/chat/completions');
-    expect(sanitizeDiagnosticEndpoint('https://github.com/login/device/code')).toBe('https://github.com/login/device/code');
-    expect(sanitizeDiagnosticEndpoint('https://api.github.com/copilot_internal/v2/token')).toBe('https://api.github.com/copilot_internal/v2/token');
+    expect(sanitizeDiagnosticEndpoint('https://github.com/login/device/code')).toBe('https://github.com/[redacted]');
+    expect(sanitizeDiagnosticEndpoint('https://api.github.com/copilot_internal/v2/token')).toBe('https://api.github.com/[redacted]');
     expect(sanitizeDiagnosticEndpoint('https://AB8cDe2FgHi3JkLm4NoP5qRs6TuVw7XyZ.example.test/responses')).toBeUndefined();
     expect(sanitizeDiagnosticEndpoint('file:///home/user/private')).toBeUndefined();
   });

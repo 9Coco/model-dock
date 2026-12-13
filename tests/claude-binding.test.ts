@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import initSqlJs from 'sql.js';
 import { Store } from '../src/main/store';
-import { bindingConnectionPolicy, resolveBindingModels } from '../src/shared/bindings';
-import type { ToolBinding, ToolId } from '../src/shared/types';
+import { resolveBindingModels } from '../src/shared/bindings';
+import type { ToolBinding } from '../src/shared/types';
 
 const stores: Store[] = [], folders: string[] = [];
 afterEach(() => { for (const store of stores.splice(0)) store.close(); for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }); });
@@ -59,17 +59,6 @@ describe('Claude Code binding boundaries', () => {
   it('rejects multiple direct providers, unavailable sources and incompatible direct defaults', async () => {
     const f = await fixture();
     const another = f.store.saveProvider({ name: 'Other API', kind: 'openai-compatible', baseUrl: 'https://other.example.test', enabled: true, apiKey: 'synthetic-only' });
-    const subscription = f.store.saveProvider({ name: 'Subscription', kind: 'codex', baseUrl: 'https://chatgpt.com/backend-api/codex', enabled: true });
-    for (const binding of [{ ...f.binding, providerIds: [f.provider.id, another.id] }, { ...f.binding, providerIds: [subscription.id] }, { ...f.binding, defaultModelId: f.chat.id }, { ...f.binding, modelIds: [f.chat.id] }]) expect(() => f.store.saveBinding(binding)).toThrow();
-    expect(() => f.store.saveBinding({ ...f.binding, id: 'opencode', providerIds: [f.chatProvider.id], defaultModelId: f.chat.id, claudeDisableTelemetry: true })).toThrow('隐私选项');
-    expect(() => f.store.saveModel({ ...f.model, id: undefined, providerId: subscription.id, alias: 'subscription-messages' })).toThrow('API');
-  });
-  it('keeps Messages out of every existing OpenAI tool adapter and never routes Claude through the gateway', async () => {
-    const f = await fixture();
-    for (const tool of ['codex', 'opencode', 'dsh', 'vscode', 'copilot'] as ToolId[]) {
-      expect(resolveBindingModels({ ...f.binding, id: tool, mode: 'auto', providerIds: [f.provider.id, f.chatProvider.id] }, f.store.listModels(), f.store.listProviders())).toEqual([f.chat]);
-    }
-    expect(bindingConnectionPolicy(f.binding, f.store.listModels(), f.store.listProviders())).toEqual({ kind: 'direct', groups: [{ connection: 'direct-api', providerIds: [f.provider.id], modelIds: [f.model.id] }] });
-    expect(bindingConnectionPolicy({ ...f.binding, mode: 'aggregate', providerIds: [f.provider.id, f.chatProvider.id] }, f.store.listModels(), f.store.listProviders()).groups[0]).toMatchObject({ connection: 'local-managed', modelIds: [f.model.id, f.chat.id] });
+    expect(() => f.store.saveBinding({ ...f.binding, providerIds: [f.provider.id, another.id] })).toThrow();
   });
 });

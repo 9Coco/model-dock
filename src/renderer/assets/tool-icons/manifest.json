@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "verifiedAt": "2026-10-09",
   "originalRetrievalDate": "2026-10-06",
-  "verification": "Existing monochrome icons retain fixed-revision official source hashes. The Claude Code letter C retains local authorship provenance. The four JetBrains icons were downloaded unchanged from the official brand page-linked SVG URLs on 2026-10-09; each resource has a recorded SHA-256.",
-  "renderingChanges": "Monochrome marks use CSS masks and theme colors. The four JetBrains icons preserve original source geometry and colors, and use the same image resources in sidebar and detail views with proportional sizing.",
+  "verification": "Existing monochrome icons retain fixed-revision official source hashes. The Claude Code letter C retains local authorship provenance.",
+  "renderingChanges": "Monochrome marks use CSS masks and theme colors.",
   "icons": [
     {
       "file": "junie.svg",
@@ -65,20 +65,6 @@
       "licenseRecord": "opencode"
     },
     {
-      "file": "dsh.svg",
-      "label": "DSH / DeepSeek identification mark",
-      "repository": "https://github.com/deepseek-ai/deepseek-harness",
-      "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
-      "sourcePath": "apps/web/public/favicon.svg",
-      "source": "https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/5badb15009ae1756c3afe0ae0cef1faafc290ccc/apps/web/public/favicon.svg",
-      "sha256": "9e983b4f649c25c6ca0623a50be1a6e705fd8f49f756638b980fa13b40575ab6",
-      "upstreamUtf8Sha256": "9e983b4f649c25c6ca0623a50be1a6e705fd8f49f756638b980fa13b40575ab6",
-      "exactTextMatch": true,
-      "viewBox": "0 0 50 50",
-      "license": "MIT",
-      "licenseRecord": "dsh"
-    },
-    {
       "file": "copilot.svg",
       "label": "GitHub Copilot identification mark",
       "repository": "https://github.com/github/octicons",
@@ -104,75 +90,6 @@
       "license": "MIT",
       "licenseRecord": "modeldock",
       "note": "Original letter C geometry; not the official Claude or Anthropic brand mark."
-    },
-    {
-      "file": "air.svg",
-      "label": "Air compatibility label - original letter A",
-      "sourceType": "original",
-      "author": "ModelDock contributors",
-      "createdAt": "2026-11-20",
-      "sourcePath": "src/renderer/assets/tool-icons/air.svg",
-      "sha256": "812f79cd8a264b978f3fac90c101273f3de06cb28398e6de5c4fcca23c24cd29",
-      "viewBox": "0 0 24 24",
-      "license": "MIT",
-      "licenseRecord": "modeldock",
-      "note": "Original letter A geometry for the Air compatibility entry."
-    },
-    {
-      "file": "webstorm.svg",
-      "label": "WebStorm official product icon",
-      "sourceType": "official-brand-download",
-      "owner": "JetBrains s.r.o.",
-      "retrievedAt": "2026-10-09",
-      "source": "https://resources.jetbrains.com/storage/products/company/brand/logos/WebStorm_icon.svg",
-      "brandGuidelines": "https://www.jetbrains.com/company/brand/",
-      "sha256": "122e91c48164cad32675a66a2d064c1c4b258343c7c711239f8a3b0bb7a4fac8",
-      "viewBox": "0 0 64 64",
-      "license": "JetBrains Brand Guidelines and trademark terms",
-      "licenseRecord": "jetbrains-brand",
-      "rendering": "Unmodified SVG rendered as a full-color image with proportional sizing"
-    },
-    {
-      "file": "intellij-idea.svg",
-      "label": "IntelliJ IDEA official product icon",
-      "sourceType": "official-brand-download",
-      "owner": "JetBrains s.r.o.",
-      "retrievedAt": "2026-10-09",
-      "source": "https://resources.jetbrains.com/storage/products/company/brand/logos/IntelliJ_IDEA_icon.svg",
-      "brandGuidelines": "https://www.jetbrains.com/company/brand/",
-      "sha256": "77950f507eab46765204cf67639808bd37f7233dce6223954dacae45bd246a84",
-      "viewBox": "0 0 64 64",
-      "license": "JetBrains Brand Guidelines and trademark terms",
-      "licenseRecord": "jetbrains-brand",
-      "rendering": "Unmodified SVG rendered as a full-color image with proportional sizing"
-    },
-    {
-      "file": "rider.svg",
-      "label": "JetBrains Rider official product icon",
-      "sourceType": "official-brand-download",
-      "owner": "JetBrains s.r.o.",
-      "retrievedAt": "2026-10-09",
-      "source": "https://resources.jetbrains.com/storage/products/company/brand/logos/Rider_icon.svg",
-      "brandGuidelines": "https://www.jetbrains.com/company/brand/",
-      "sha256": "a2aa2fb8b735e4552f98a48d28e3ecacdab16fca4d04e551354d8f61c6c3a01c",
-      "viewBox": "0 0 64 64",
-      "license": "JetBrains Brand Guidelines and trademark terms",
-      "licenseRecord": "jetbrains-brand",
-      "rendering": "Unmodified SVG rendered as a full-color image with proportional sizing"
-    },
-    {
-      "file": "pycharm.svg",
-      "label": "PyCharm official product icon",
-      "sourceType": "official-brand-download",
-      "owner": "JetBrains s.r.o.",
-      "retrievedAt": "2026-10-09",
-      "source": "https://resources.jetbrains.com/storage/products/company/brand/logos/PyCharm_icon.svg",
-      "brandGuidelines": "https://www.jetbrains.com/company/brand/",
-      "sha256": "9ffd475c5139293ac050ea01edeea1e48b0412840e30c54a9238039465a03275",
-      "viewBox": "0 0 64 64",
-      "license": "JetBrains Brand Guidelines and trademark terms",
-      "licenseRecord": "jetbrains-brand",
-      "rendering": "Unmodified SVG rendered as a full-color image with proportional sizing"
     }
   ],
   "licenses": [
@@ -202,15 +119,6 @@
       "exactTextMatch": true
     },
     {
-      "id": "dsh",
-      "file": "LICENSE-deepseek-harness.txt",
-      "spdx": "MIT",
-      "source": "https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/5badb15009ae1756c3afe0ae0cef1faafc290ccc/LICENSE",
-      "sha256": "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
-      "upstreamUtf8Sha256": "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
-      "exactTextMatch": true
-    },
-    {
       "id": "octicons",
       "file": "LICENSE-octicons.txt",
       "spdx": "MIT",
@@ -226,13 +134,6 @@
       "sourceType": "local-project",
       "sourcePath": "LICENSE",
       "sha256": "6a6626fdadc65fc56f71d2de975b8a4b765b595d30b40f26c32f059c00a35dd4"
-    },
-    {
-      "id": "jetbrains-brand",
-      "file": "LICENSE-jetbrains-brand.txt",
-      "type": "brand-guidelines-and-attribution",
-      "source": "https://www.jetbrains.com/company/brand/",
-      "sha256": "3285cb18f7cad2b1272f88a59aa432f69bc8102fd61b7a5a5ee9c4b7443a6889"
     }
   ]
 }

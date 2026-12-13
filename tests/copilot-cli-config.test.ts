@@ -15,14 +15,13 @@ function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'modeldock-copilot-cli-config-')); roots.push(root);
   const targets = copilotCliConfigTargets(root), states = new Map<string, unknown>(), journals: unknown[] = [];
   const provider: Provider = { id: 'api', name: 'Fixture API', kind: 'openai-compatible', enabled: true, hasSecret: true, authStatus: 'ready', baseUrl: 'https://api.fixture.invalid/v1/', note: '' };
-  const model: Model = { id: 'responses', providerId: provider.id, upstreamId: 'native-responses-id', alias: 'aggregate-responses-alias', displayName: 'Selected fixture model', wireApi: 'responses', enabled: true, contextWindow: 64000, maxInputTokens: 50000, maxOutputTokens: 10000, tools: true, vision: true, reasoningEfforts: ['low', 'high'] };
-  const chat: Model = { ...model, id: 'chat', upstreamId: 'native-chat-id', alias: 'aggregate-chat-alias', wireApi: 'chat-completions', vision: false, tools: false, contextWindow: 0, maxInputTokens: undefined, maxOutputTokens: undefined, reasoningEfforts: [] };
+  const model: Model = { id: 'responses', providerId: provider.id, upstreamId: 'native-responses-id', alias: 'custom-responses-alias', displayName: 'Selected fixture model', wireApi: 'responses', enabled: true, contextWindow: 64000, maxInputTokens: 50000, maxOutputTokens: 10000, tools: true, vision: true, reasoningEfforts: ['low', 'high'] };
+  const chat: Model = { ...model, id: 'chat', upstreamId: 'native-chat-id', alias: 'custom-chat-alias', wireApi: 'chat-completions', vision: false, tools: false, contextWindow: 0, maxInputTokens: undefined, maxOutputTokens: undefined, reasoningEfforts: [] };
   const binding: ToolBinding = { id: 'copilot-cli', name: 'Copilot CLI', enabled: true, mode: 'direct', providerIds: [provider.id], modelIds: [], modelSelection: 'all', defaultModelId: model.id, note: '' };
   const providers = [provider], models = [model, chat];
   const store = {
     listModels: () => models, listProviders: () => providers, listBindings: () => [binding],
     getSecret: vi.fn(() => ({ apiKey: 'SYNTHETIC_UPSTREAM_KEY', accessToken: 'SYNTHETIC_OAUTH_NEVER_EXPORT' })),
-    gatewayKey: () => 'SYNTHETIC_LOCAL_KEY',
     getManagedState: <T>(key: string, fallback: T): T => structuredClone(states.has(key) ? states.get(key) as T : fallback),
     setManagedState: vi.fn((key: string, value: unknown) => { states.set(key, structuredClone(value)); }),
     createManagedBackup: vi.fn((kind: string, value: unknown) => { expect(kind).toBe('copilot-cli-config'); journals.push(structuredClone(value)); return 'synthetic-encrypted-backup.enc'; }),
@@ -31,7 +30,7 @@ function fixture() {
   const read = (path: string) => parseJsonc(readFileSync(path, 'utf8'));
   const apply = (options: CopilotCliConfigOptions = {}) => applyCopilotCliConfig(store, join(root, 'backups'), root, options);
   const restore = (options: CopilotCliConfigOptions = {}) => restoreCopilotCliOfficialConfig(store, join(root, 'backups'), root, options);
-  const preview = (reveal = false) => buildCopilotCliConfig(store, reveal, 19191, root);
+  const preview = (reveal = false) => buildCopilotCliConfig(store, reveal, root);
   const files = () => Object.values(targets).map(path => existsSync(path) ? readFileSync(path, 'utf8') : null);
   return { root, targets, states, journals, store, provider, providers, model, chat, models, binding, write, read, apply, restore, preview, files };
 }
@@ -39,19 +38,17 @@ function fixture() {
 describe('independent Copilot CLI model registry configuration', () => {
   it('keeps equal model IDs from multiple sources distinct, with stable connections and independent credentials', () => {
     const f = fixture();
-    f.providers.push({ ...f.provider, id: 'second', baseUrl: 'https://second.invalid/v1' }, { ...f.provider, id: 'subscription', kind: 'codex' });
-    f.models.push({ ...f.model, id: 'second-model', providerId: 'second', alias: 'second-alias' }, { ...f.model, id: 'subscription-model', providerId: 'subscription', alias: 'subscription-alias' });
+    f.providers.push({ ...f.provider, id: 'second', baseUrl: 'https://second.invalid/v1' });
+    f.models.push({ ...f.model, id: 'second-model', providerId: 'second', alias: 'second-alias' });
     f.binding.providerIds = f.providers.map(provider => provider.id);
     f.store.getSecret.mockImplementation((...args: unknown[]) => {
-      expect(args[0]).not.toBe('subscription');
       return { apiKey: args[0] === 'second' ? 'SYNTHETIC_SECOND_KEY' : 'SYNTHETIC_UPSTREAM_KEY', accessToken: 'NEVER_EXPORT' };
     });
     const first = JSON.parse(f.preview(true).content);
-    expect(first.providers).toHaveLength(4); expect(first.models).toHaveLength(4);
+    expect(first.providers).toHaveLength(3); expect(first.models).toHaveLength(3);
     expect(first.models.filter((model: any) => model.id === f.model.upstreamId)).toHaveLength(2);
-    expect(new Set(first.providers.map((source: any) => source.name)).size).toBe(4);
+    expect(new Set(first.providers.map((source: any) => source.name)).size).toBe(3);
     expect(first.providers.find((source: any) => source.baseUrl === 'https://second.invalid/v1').apiKey).toBe('SYNTHETIC_SECOND_KEY');
-    expect(first.providers.find((source: any) => source.baseUrl.includes('/tool/copilot-cli/')).apiKey).toBe('SYNTHETIC_LOCAL_KEY');
     expect(JSON.stringify(first)).not.toContain('NEVER_EXPORT');
     const secondConnection = first.providers.find((source: any) => source.baseUrl === 'https://second.invalid/v1');
     f.apply(); f.binding.providerIds = ['second']; f.binding.defaultModelId = 'second-model'; f.apply();
@@ -76,28 +73,29 @@ describe('independent Copilot CLI model registry configuration', () => {
     expect(f.preview().content).not.toMatch(/SYNTHETIC_/);
   });
 
-  it('uses selected aggregate aliases, tool-scoped URL and local key without reading subscription tokens', () => {
-    const f = fixture(); f.binding.mode = 'aggregate'; f.provider.kind = 'codex';
-    f.store.getSecret.mockImplementation(() => { throw new Error('Must not read subscription secrets'); });
-    const value = JSON.parse(f.preview(true).content);
-    expect(value.providers.every((provider: any) => provider.baseUrl === 'http://127.0.0.1:19191/tool/copilot-cli/v1' && provider.apiKey === 'SYNTHETIC_LOCAL_KEY')).toBe(true);
-    expect(value.models[0]).toMatchObject({ id: f.model.alias, wireModel: f.model.alias, modelId: f.model.upstreamId });
-    expect(value.settings.model).toBe(`modeldock-responses/${f.model.alias}`);
-    f.binding.modelSelection = 'selected'; f.binding.modelIds = [f.chat.id]; f.binding.defaultModelId = f.chat.id;
-    expect(JSON.parse(f.preview().content).models).toHaveLength(1);
-    f.binding.modelIds = []; expect(f.preview().content).toBe(''); expect(f.store.getSecret).not.toHaveBeenCalled();
+  it.each(['api-key', 'bearer'] as const)('registers Messages separately with %s auth, native thinking and exact cleanup', messagesAuth => {
+    const f = fixture();
+    f.provider.messagesAuth = messagesAuth;
+    f.provider.claudeBaseUrl = 'https://messages.fixture.invalid/anthropic/v1/';
+    f.chat.wireApi = 'messages'; f.chat.thinking = true; f.chat.adaptiveThinking = true;
+    f.binding.defaultModelId = f.chat.id;
+    const content = f.preview().content;
+    expect(content).not.toContain('SYNTHETIC_UPSTREAM_KEY');
+    expect(f.store.getSecret).not.toHaveBeenCalled();
+    f.apply();
+    const registry = f.read(f.targets.providersPath);
+    expect(registry.providers[1]).toEqual({ name: nativeName('messages'), type: 'anthropic', baseUrl: 'https://messages.fixture.invalid/anthropic',
+      [messagesAuth === 'api-key' ? 'apiKey' : 'bearerToken']: 'SYNTHETIC_UPSTREAM_KEY' });
+    expect(registry.models[1].capabilities.supports).toMatchObject({ thinking: true, adaptive_thinking: 'optional' });
+    expect(f.read(f.targets.settingsPath).model).toBe(`${nativeName('messages')}/${f.chat.upstreamId}`);
+    f.restore(); expect(f.files()).toEqual([null, null]);
   });
 
-  it('uses managed subscription bridges without exposing tokens and rejects missing credentials or unsupported protocols', () => {
-    const f = fixture(); f.binding.providerIds!.push('other');
-    expect(JSON.parse(f.preview().content).providers).toHaveLength(2);
-    f.binding.providerIds = [f.provider.id]; f.provider.kind = 'codex';
-    expect(JSON.parse(f.preview(true).content).providers.every((source: any) => source.apiKey === 'SYNTHETIC_LOCAL_KEY')).toBe(true);
-    expect(f.store.getSecret).not.toHaveBeenCalled();
-    f.provider.kind = 'openai-compatible'; f.provider.authStatus = 'missing';
+  it('rejects missing credentials before writing', () => {
+    const f = fixture(); f.provider.authStatus = 'missing';
     expect(() => f.preview()).toThrow(/凭据/);
-    f.provider.authStatus = 'ready'; f.models.splice(1); f.model.wireApi = 'messages';
-    expect(f.preview().content).toBe('');
+    expect(() => f.apply()).toThrow(/凭据/);
+    expect(f.files()).toEqual([null, null]);
   });
 
   it('keeps request budgets positive and within CLI uint32 limits without changing stored model metadata', () => {
@@ -123,7 +121,7 @@ describe('independent Copilot CLI model registry configuration', () => {
     for (const comment of ['// keep opening comment', '// keep model comment', '// keep inline']) expect(readFileSync(f.targets.settingsPath, 'utf8')).toContain(comment);
     expect(f.read(untouched)).toEqual({ trusted_folders: ['keep'], user: 'keep' }); expect(f.read(mcp)).toEqual({ mcpServers: { keep: {} } });
     expect(f.journals).toHaveLength(1); f.apply(); expect(f.journals).toHaveLength(1);
-    f.binding.mode = 'aggregate'; f.apply(); f.restore();
+    f.binding.defaultModelId = f.chat.id; f.apply(); f.restore();
     expect(f.read(f.targets.providersPath)).toEqual(registry); expect(f.read(f.targets.settingsPath)).toEqual({ model: 'old-provider/old-model', theme: 'dark' });
     expect(f.store.getManagedState(copilotCliHistoryKey(f.targets.providersPath), null)).toBeNull();
   });
@@ -225,7 +223,7 @@ describe('independent Copilot CLI model registry configuration', () => {
   });
 
   it.runIf(process.platform === 'win32')('writes private current-user/SYSTEM ACLs on every credential replacement', () => {
-    const f = fixture(); f.apply(); f.binding.mode = 'aggregate'; f.apply();
+    const f = fixture(); f.apply(); f.binding.defaultModelId = f.chat.id; f.apply();
     for (const path of Object.values(f.targets)) {
       const script = `$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $acl=[IO.File]::GetAccessControl('${path.replace(/'/g, "''")}'); $rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])); if(!$acl.AreAccessRulesProtected -or $rules.Count -ne 2 -or @($rules | Where-Object {$_.IdentityReference.Value -notin @($sid,"S-1-5-18") -or $_.AccessControlType -ne "Allow" -or $_.FileSystemRights -ne "FullControl"}).Count){throw "Unexpected Copilot CLI profile ACL"}; "private"`;
       expect(execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', windowsHide: true, stdio: 'pipe' }).trim()).toBe('private');

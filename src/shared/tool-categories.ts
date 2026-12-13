@@ -1,5 +1,4 @@
 import type { ToolId } from './types';
-import type { JetBrainsToolId } from './jetbrains';
 
 export type ToolCategory = 'tui' | 'desktop';
 export const toolCategories: { id: ToolCategory; label: string }[] = [
@@ -7,9 +6,9 @@ export const toolCategories: { id: ToolCategory; label: string }[] = [
 ];
 const categories = {
   codex: 'desktop', 'claude-code': 'tui', junie: 'tui', opencode: 'tui',
-  'opencode-desktop': 'desktop', dsh: 'desktop', vscode: 'desktop',
-  copilot: 'desktop', 'copilot-cli': 'tui', air: 'desktop',
-} as const satisfies Record<Exclude<ToolId, JetBrainsToolId>, ToolCategory>;
+  'opencode-desktop': 'desktop', vscode: 'desktop',
+  copilot: 'desktop', 'copilot-cli': 'tui',
+} as const satisfies Record<ToolId, ToolCategory>;
 type ActiveToolId = keyof typeof categories;
 export const activeToolIds = Object.keys(categories) as ActiveToolId[];
 export function isActiveToolId(tool: unknown): tool is ActiveToolId {

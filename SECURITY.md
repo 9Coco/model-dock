@@ -1,35 +1,23 @@
-# Security
+# 安全报告流程
 
-ModelDock handles local API keys, OAuth credentials and client configuration.
-Use the latest release. Fixes target the latest source and release; older
-versions do not have a separately maintained security branch.
+ModelDock 处理本机 API Key 和客户端配置。修复面向最新源码和发行版，旧版本没有单独维护的安全分支。
 
-## Reporting a vulnerability
+## 私下报告问题
 
-Use the repository's **Security → Report a vulnerability** private reporting
-channel when it is enabled. Do not publish credentials, exploit-ready details,
-private client databases or a full account/profile dump in a public issue.
-If private reporting is unavailable, open a minimal public issue asking the
-maintainers for a private reporting channel, without sensitive details.
+优先使用本仓库 **Security → Report a vulnerability** 的私密报告入口。若该入口未开放，请只提交一个最简公开 issue，请维护者提供私密联系方式。不要公开凭据、可直接利用的细节、用户数据库或完整配置目录。
 
-Include the affected version, platform, reproducible steps using synthetic
-credentials and the expected security boundary. Redact identifiers and secret
-values; provide only the smallest metadata needed to reproduce the problem.
-Coordinate publication with maintainers while a fix is prepared.
+请提供受影响版本、操作系统、使用合成密钥的最小复现步骤及预期保护范围。隐藏账号标识和密钥，仅提供复现所需的最少信息。修复期间请与维护者协调公开时间。
 
-## Boundaries contributors must preserve
+如真实凭据已泄露或进入版本库，请立即在供应商处撤销并轮换密钥，私下通知维护者，再协调清理历史。保留第三方依法需要的版权和许可声明。
 
-- Keep the gateway and any native client interfaces on loopback. A public OAuth
-  client identifier is not a secret and is not proof of an official partnership.
-- Keep credentials in the main process. Renderer snapshots, previews, logs and
-  exported diagnostics must not include tokens or conversation bodies.
-- Do not trust a local port, profile file or process name as proof of a client
-  application's identity. Fail safely when a supported identity cannot be verified.
-- Validate paths and upstream URLs, reject unsafe redirects and links, and avoid
-  replacing another program's concurrent configuration changes.
-- Use isolated temporary profiles and mock upstreams for automated checks. Never
-  import a contributor's actual account files or change startup settings in CI.
+## 敏感数据
 
-Required third-party copyright and license notices are public attribution;
-preserve them when removing private data. Notify maintainers privately if a real
-credential was ever committed, and revoke it before planning history cleanup.
+- 主进程负责本机凭据存储。默认快照、预览、诊断日志及错误信息不得包含密钥和聊天正文。显示、复制、导出或同步密钥应来自明确的用户操作。
+- 客户端直连时可能需要将密钥以明文写入配置。保护导出文件、原生配置、备份和 ModelDock 数据目录。使用本机密钥文件时，数据库和 `vault.key` 不应一同暴露给他人。
+- 检查供应商地址以及可选的 Claude Code 地址。两者可能使用同一把 API Key。不要把密钥放进 URL，不要跟随可能泄露凭据的重定向。
+
+## 维护边界
+
+- 限制渲染进程可调用的接口，核对调用页面。连接原生客户端前验证目标身份，不能只凭本地端口、配置文件或进程名称判断。
+- 验证文件路径、链接和目标类型。备份后再次检查并发修改，无法安全确认时停止写入。默认保留其他供应商，只能在明确告知影响并获得确认后扩大同步范围。
+- 自动化检查应使用隔离的临时资料目录、合成凭据与模拟服务。不得导入开发者的真实账号、覆盖其客户端配置或改变系统启动项。

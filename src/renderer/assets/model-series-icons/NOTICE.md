@@ -17,8 +17,3 @@ ModelDock's existing generic Material Symbols icon.
 
 The names and marks remain the property of their respective owners. Their use
 identifies model families and service destinations and does not imply endorsement.
-
-The JetBrains AI Assistant service icon comes from the official
-[JetBrains Brand Assets](https://www.jetbrains.com/company/brand/) product-icon
-download. It is displayed as an image with its original colors and proportions.
-Its separate [brand attribution and guidance](LICENSE-jetbrains-brand.txt) applies.

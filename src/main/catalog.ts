@@ -1,4 +1,3 @@
-import { isCopilotUpstream } from './copilot-provider';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { parameterRow } from './model-parameter-updates';
@@ -6,15 +5,12 @@ import type { ParameterPreview } from '../shared/catalog-types';
 import type { Model, ModelInput, Provider, WireApi } from '../shared/types';
 import { isReasoningEffort, MODEL_SPEC_FIELDS, modelSpecs, REASONING_EFFORTS, sanitizeReasoningEfforts } from '../shared/types';
 import type { AddModelsResult, DiscoveredModel, DiscoveryErrorCategory, DiscoveryResult, ModelSelection } from '../shared/catalog-types';
-import { catalogAccessMessages } from '../shared/catalog-types';
-import { OPENCODE_GO_BASE_URL, presetById } from '../shared/presets';
-import { isTraeRelayProvider } from '../shared/trae-relay-models';
+import { openCodeApiBase, presetById } from '../shared/presets';
 import { modelLocalAlias, suggestModelAlias } from '../shared/model-names';
 import { lookupModelMetadata, lookupModelReasoningDefaults } from '../shared/model-metadata';
-import type { PreparedUpstream } from './oauth';
-import { modelCatalogEndpoint } from './oauth';
+import type { PreparedUpstream } from './api-client';
+import { modelCatalogEndpoint, openCodeDirectory } from './api-client';
 import { anthropicEndpoint } from './anthropic-endpoint';
-import { TraeNativeAccountError } from './trae-native-account';
 
 export interface CatalogStore {
   getProvider(id: string): Provider | undefined;
@@ -22,7 +18,7 @@ export interface CatalogStore {
   /** The entire batch must be committed or rolled back together. */
   saveModels(inputs: ModelInput[]): Model[];
 }
-export interface CatalogOAuth {
+export interface CatalogApi {
   prepareRequest(provider: Provider, path: string, body: Record<string, unknown>): Promise<PreparedUpstream>;
 }
 type RecordValue = Record<string, unknown>;
@@ -51,49 +47,7 @@ function object(value: unknown): RecordValue {
 function safeText(value: unknown, max = 200): string {
   return typeof value === 'string' && value.trim().length <= max && !/[\x00-\x1f\x7f]/.test(value) ? value.trim() : '';
 }
-function catalogHistorySource(provider: Provider): NonNullable<DiscoveryResult['history']>['source'] | undefined {
-  if (provider.nativeAdapter === 'trae') return 'trae-client';
-  if (provider.nativeAdapter) return undefined;
-  return provider.kind === 'codex' ? 'codex-client' : provider.kind === 'grok' ? 'grok-client'
-    : provider.kind === 'copilot' ? 'copilot-client' : undefined;
-}
-function nativeCatalogHistory(payload: unknown, provider: Provider, trusted: boolean): DiscoveryResult['history'] {
-  // These fields are a main-process adapter contract, never upstream API metadata.
-  if (!trusted) return undefined;
-  const source = catalogHistorySource(provider);
-  const data = object(object(payload).modeldock_history);
-  if (!source || data.source !== source || typeof data.currentVerified !== 'boolean') return undefined;
-  const message = safeText(data.message, 500);
-  return { source, currentVerified: data.currentVerified, ...(message ? { message } : {}) };
-}
-function subscriptionCatalogVisibility(entry: unknown, provider: Provider): DiscoveredModel['catalogVisibility'] {
-  const data = object(entry);
-  if (provider.nativeAdapter) return undefined;
-  if (provider.kind === 'codex') {
-    // Official ModelInfo -> ModelPreset: only List is picker-visible. The
-    // app-server's include_hidden projection uses the equivalent hidden boolean.
-    if (data.visibility === 'list') return 'current';
-    if (data.visibility === 'hide' || data.visibility === 'none') return 'historical';
-    if (data.visibility === undefined && typeof data.hidden === 'boolean') return data.hidden ? 'historical' : 'current';
-  } else if (provider.kind === 'grok' && entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
-    // Official Grok /models parser defaults hidden to false and consults _meta
-    // only when the top-level field is absent. OAuth ignores supported_in_api.
-    const hidden = Object.hasOwn(data, 'hidden') ? data.hidden : object(data._meta).hidden;
-    return hidden === true ? 'historical' : 'current';
-  } else if (provider.kind === 'copilot' && typeof data.model_picker_enabled === 'boolean') {
-    return data.model_picker_enabled ? 'current' : 'historical';
-  }
-  return undefined;
-}
-function subscriptionCatalogHistory(provider: Provider, models: DiscoveredModel[]): DiscoveryResult['history'] {
-  if (provider.nativeAdapter) return undefined;
-  const source = catalogHistorySource(provider);
-  if (!source) return undefined;
-  const currentVerified = models.every(model => model.catalogVisibility !== undefined);
-  return { source, currentVerified, message: '按官方客户端默认可见性筛选，本地实验/手动隐藏以客户端为准。'
-    + (currentVerified ? '' : '部分模型缺少可核实的可见性字段，勾选后可查看未核实展示状态的条目。') };
-}
-function fingerprint(provider: Provider): string { return JSON.stringify([provider.id, provider.kind, provider.baseUrl, provider.presetId, provider.hasSecret, provider.copilotAccountId, provider.messagesAuth, provider.nativeAdapter]); }
+function fingerprint(provider: Provider): string { return JSON.stringify([provider.id, provider.kind, provider.baseUrl, provider.presetId, provider.hasSecret, provider.messagesAuth]); }
 function positiveContext(...values: unknown[]): number | undefined {
   return values.find((value): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
 }
@@ -120,41 +74,45 @@ function discoveryAlias(base: string, providerId: string, models: Pick<Model, 'i
 }
 function parseModel(entry: unknown, provider: Provider, messagesCatalog = false): Omit<DiscoveredModel, 'alias'> | undefined {
   const data = object(entry);
-  const idFields = provider.kind === 'codex' ? [data.slug, data.id, data.model, data.model_id, data.name] : [data.id, data.slug, data.model_id, data.name];
-  const upstreamId = typeof entry === 'string' ? safeText(entry) : idFields.map(value => safeText(value)).find(Boolean) ?? '';
+  const idFields = [data.id, data.slug, data.model_id, data.name];
+  const rawId = typeof entry === 'string' ? safeText(entry) : idFields.map(value => safeText(value)).find(Boolean) ?? '';
+  const upstreamId = provider.presetId === 'gemini' && provider.baseUrl.replace(/\/+$/, '') === presetById('gemini')?.baseUrl
+    ? rawId.replace(/^models\/(?=gemini-)/, '') : rawId;
   if (!upstreamId) return undefined;
   const capabilities = object(data.capabilities);
-  const go = provider.kind === 'opencode-go';
-  const goInput = object(data.modalities).input;
+  const consoleBase = openCodeApiBase(provider);
+  const consoleInput = object(data.modalities).input;
   const modalities = inputModalities(data.input_modalities, data.inputModalities, capabilities.input_modalities, object(data.architecture).input_modalities,
-    go && Array.isArray(goInput) ? goInput.map(value => typeof value === 'string' && value.startsWith('image/') ? 'image' : value) : undefined);
-  const goLimit = object(go ? data.limit : undefined), goReasoning = object(go ? capabilities.reasoning : undefined);
+    consoleBase && Array.isArray(consoleInput) ? consoleInput.map(value => typeof value === 'string' && value.startsWith('image/') ? 'image' : value) : undefined);
+  const consoleLimit = object(consoleBase ? data.limit : undefined), consoleReasoning = object(consoleBase ? capabilities.reasoning : undefined);
   const claudeThinking = object(messagesCatalog ? capabilities.thinking : undefined);
   const claudeEffort = object(messagesCatalog ? capabilities.effort : undefined);
   const claudeLevels = REASONING_EFFORTS.filter(level => object(claudeEffort[level]).supported === true);
   const effort = object(data.effort);
   const limits = object(capabilities.limits), supports = object(capabilities.supports);
-  // Protocol and account identity constrain dictionary inference. Public API limits
-  // must never overwrite a native subscription catalog with the same model name.
-  const endpoints = data.supported_endpoints ?? capabilities.supported_endpoints;
-  if (provider.kind === 'copilot' && Array.isArray(endpoints) && !endpoints.some(endpoint => endpoint === 'responses' || endpoint === '/responses' || endpoint === 'chat_completions' || endpoint === 'chat-completions' || endpoint === '/chat/completions')) return undefined;
-  const nativeWire = provider.nativeAdapter && ['chat-completions', 'responses', 'messages'].includes(String(data.wire_api)) ? data.wire_api as WireApi : undefined;
-  const wireApi: WireApi = nativeWire ?? (provider.kind === 'copilot' ? Array.isArray(endpoints) && (endpoints.includes('responses') || endpoints.includes('/responses')) ? 'responses' : 'chat-completions'
-    : provider.kind === 'openai-compatible' || provider.kind === 'opencode-go' ? messagesCatalog ? 'messages' : presetById(provider.presetId)?.defaultWireApi ?? 'chat-completions' : 'responses');
+  let wireApi: WireApi = messagesCatalog ? 'messages' : presetById(provider.presetId)?.defaultWireApi ?? 'chat-completions';
+  if (consoleBase) {
+    // The public list also contains audio, embeddings, native Gemini, etc.
+    // A catalog entry can select the protocol, never the credential destination.
+    const api = object(data.api);
+    const protocols = (['chat-completions', 'responses', 'messages'] as const).filter(protocol =>
+      object(api[protocol]).base_url === consoleBase + (protocol === 'messages' ? '/anthropic/v1' : '/openai/v1'));
+    if (!protocols.length || data.type && data.type !== 'chat') return;
+    wireApi = protocols.find(protocol => protocol === data.recommended_api) ?? protocols[0];
+  }
   const knownMetadata = lookupModelMetadata(upstreamId, provider, wireApi);
-  // 订阅目录只借用缺少的思考默认值，不能借用公共 API 的容量或模态。
   const reasoningMetadata = knownMetadata ?? lookupModelReasoningDefaults(upstreamId, provider, wireApi);
-  const upstreamInput = positiveContext(data.max_input_tokens, data.maxInputTokens, limits.max_input_tokens, limits.max_prompt_tokens, goLimit.input);
+  const upstreamInput = positiveContext(data.max_input_tokens, data.maxInputTokens, limits.max_input_tokens, limits.max_prompt_tokens, consoleLimit.input);
   // The Anthropic Models API uses max_tokens for its published output limit.
-  const upstreamOutput = positiveContext(data.max_output_tokens, data.maxOutputTokens, limits.max_output_tokens, limits.max_completion_tokens, goLimit.output,
+  const upstreamOutput = positiveContext(data.max_output_tokens, data.maxOutputTokens, limits.max_output_tokens, limits.max_completion_tokens, consoleLimit.output,
     messagesCatalog ? data.max_tokens : undefined, object(data.top_provider).max_completion_tokens);
   const combined = upstreamInput !== undefined && upstreamOutput !== undefined && Number.isSafeInteger(upstreamInput + upstreamOutput) ? upstreamInput + upstreamOutput : undefined;
-  const upstreamContext = positiveContext(data.context_window, data.contextWindow, data.context_length, data.max_context_length, limits.max_context_window_tokens, goLimit.context, messagesCatalog ? upstreamInput : undefined, combined);
+  const upstreamContext = positiveContext(data.context_window, data.contextWindow, data.context_length, data.max_context_length, limits.max_context_window_tokens, consoleLimit.context, messagesCatalog ? upstreamInput : undefined, combined);
   // A negative parallel-calls flag does not rule out ordinary function calls.
   const declaredTools = booleanValue(data.tools, data.supports_tools, data.supports_tool_calls, capabilities.tools, capabilities.tool_calling,
-    object(go ? capabilities.tools : undefined).supported, Array.isArray(data.supported_parameters) && data.supported_parameters.includes('tools') ? true : undefined,
-    provider.kind === 'copilot' ? supports.tool_calls : undefined, provider.kind === 'codex' && data.supports_parallel_tool_calls === true ? true : undefined);
-  const upstreamVision = booleanValue(data.vision, data.supports_vision, capabilities.vision, provider.kind === 'copilot' ? supports.vision : undefined, messagesCatalog ? object(capabilities.image_input).supported : undefined)
+    object(consoleBase ? capabilities.tools : undefined).supported, Array.isArray(data.supported_parameters) && data.supported_parameters.includes('tools') ? true : undefined,
+    supports.tool_calls, data.supports_parallel_tool_calls === true ? true : undefined);
+  const upstreamVision = booleanValue(data.vision, data.supports_vision, capabilities.vision, supports.vision, messagesCatalog ? object(capabilities.image_input).supported : undefined)
     ?? (modalities.length ? modalities.includes('image') : undefined);
   const metadataInferred: NonNullable<DiscoveredModel['metadataInferred']> = [];
   const metadataDefaults: NonNullable<DiscoveredModel['metadataDefaults']> = [];
@@ -165,9 +123,9 @@ function parseModel(entry: unknown, provider: Provider, messagesCatalog = false)
     if (upstream === undefined) { if (dictionary !== undefined) metadataInferred.push(key); else metadataDefaults.push(key); }
   }
   const declaredReasoning = [data.supported_reasoning_levels, data.supportedReasoningEfforts, data.supported_reasoning_efforts, data.reasoning_efforts, data.supports_reasoning_effort, supports.reasoning_effort,
-    effort.supported_levels, goReasoning.effort, claudeEffort.supported === false ? false : claudeLevels.length ? claudeLevels : undefined]
+    effort.supported_levels, consoleReasoning.effort, claudeEffort.supported === false ? false : claudeLevels.length ? claudeLevels : undefined]
     .find(value => Array.isArray(value) || value === false);
-  const declaredThinking = booleanValue(data.thinking, data.supports_thinking, capabilities.thinking, supports.thinking, supports.reasoning, claudeThinking.supported, goReasoning.supported);
+  const declaredThinking = booleanValue(data.thinking, data.supports_thinking, capabilities.thinking, supports.thinking, supports.reasoning, claudeThinking.supported, consoleReasoning.supported);
   // 修改点：上游明确不支持思考时，也要收口字典推断的等级，不能导出
   // thinking:false 与非空等级的矛盾配置。缺少声明才使用内置维护参数。
   const declaredLevels = declaredThinking === false || declaredReasoning === false ? [] : Array.isArray(declaredReasoning) ? declaredReasoning : undefined;
@@ -175,8 +133,8 @@ function parseModel(entry: unknown, provider: Provider, messagesCatalog = false)
     ? sanitizeReasoningEfforts(declaredLevels.map(level => typeof level === 'string' ? level : object(level).effort ?? object(level).reasoningEffort))
     : reasoningMetadata?.reasoningEfforts;
   if (declaredLevels === undefined && reasoningEfforts !== undefined) metadataInferred.push('reasoningEfforts');
-  const goDefault = object(goReasoning.default);
-  const declaredDefaultLevel = data.default_reasoning_level ?? data.default_reasoning_effort ?? data.defaultReasoningEffort ?? effort.default_level ?? (goDefault.type === 'effort' ? goDefault.value : undefined);
+  const consoleDefault = object(consoleReasoning.default);
+  const declaredDefaultLevel = data.default_reasoning_level ?? data.default_reasoning_effort ?? data.defaultReasoningEffort ?? effort.default_level ?? (consoleDefault.type === 'effort' ? consoleDefault.value : undefined);
   const preferredLevel = declaredDefaultLevel ?? reasoningMetadata?.defaultReasoningEffort;
   const defaultReasoningEffort = isReasoningEffort(preferredLevel) && reasoningEfforts?.includes(preferredLevel) ? preferredLevel : undefined;
   if (declaredDefaultLevel === undefined && defaultReasoningEffort !== undefined) metadataInferred.push('defaultReasoningEffort');
@@ -192,7 +150,7 @@ function parseModel(entry: unknown, provider: Provider, messagesCatalog = false)
   const upstreamSpecs = modelSpecs({
     maxInputTokens: upstreamInput, maxOutputTokens: upstreamOutputBudget,
     thinking: declaredThinking,
-    reasoningEffortFormat: declaredFormat,
+    reasoningEffortFormat: declaredFormat ?? (consoleBase && reasoningEfforts?.length ? wireApi : undefined),
     adaptiveThinking: booleanValue(data.adaptive_thinking, data.adaptiveThinking, capabilities.adaptive_thinking, object(object(claudeThinking.types).adaptive).supported),
     minThinkingBudget: positiveContext(data.min_thinking_budget, data.minThinkingBudget),
     maxThinkingBudget: positiveContext(data.max_thinking_budget, data.maxThinkingBudget),
@@ -249,37 +207,14 @@ async function boundedJson(response: Response, signal: AbortSignal): Promise<{ d
     catch { throw new CatalogFailure('invalid-response', '模型目录返回了无效 JSON，请核对 API 地址。'); }
   } finally { signal.removeEventListener('abort', abort); reader.releaseLock(); }
 }
-function hiddenModel(entry: unknown, provider: Provider): boolean {
-  const data = object(entry);
-  if (isTraeRelayProvider(provider)) {
-    // v1.0.10 returns its offline model list even without an account. A live row may
-    // also advertise a fallback route, so exclude only rows with no other endpoint.
-    const endpoints = [data.endpoint, ...(Array.isArray(data.endpoints) ? data.endpoints : [])].filter(name => typeof name === 'string' && name);
-    return endpoints.length > 0 && endpoints.every(name => name === 'fallback');
-  }
-  // Picker-hidden subscription models remain in the full discovery directory.
-  // Explicit non-chat Copilot entries cannot be called through this gateway.
-  return provider.kind === 'copilot' && typeof object(data.capabilities).type === 'string' && object(data.capabilities).type !== 'chat';
-}
-function modelEntries(payload: unknown, provider: Provider): unknown[] {
+function modelEntries(payload: unknown): unknown[] {
   if (Array.isArray(payload)) return payload;
   const data = object(payload);
-  const array = Array.isArray(data.data) ? data.data : Array.isArray(data.models) ? data.models : provider.kind === 'codex' && Array.isArray(data.items) ? data.items : undefined;
-  // Native Codex catalogs may use a map whose keys are model slugs. This is
-  // deliberately separate from arbitrary objects returned by compatible APIs.
-  if (provider.kind === 'codex' && data.models !== null && typeof data.models === 'object' && !Array.isArray(data.models)) {
-    const mapped = Object.entries(object(data.models)).flatMap<unknown>(([key, entry]) => {
-      if (typeof entry === 'string') return [entry];
-      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return [];
-      const model = object(entry);
-      return [{ ...model, id: safeText(model.id) || key }];
-    });
-    return [...(array ?? []), ...mapped];
-  }
+  const array = Array.isArray(data.data) ? data.data : Array.isArray(data.models) ? data.models : undefined;
   if (array) return array;
   throw new CatalogFailure('invalid-response', '上游返回的内容不包含模型列表，请核对 API 地址。');
 }
-function nextPage(payload: unknown, current: string, initial: string, provider: Provider, messagesCatalog = false): string | undefined {
+function nextPage(payload: unknown, current: string, initial: string, messagesCatalog = false): string | undefined {
   const data = object(payload);
   const links = object(data.links);
   const next = data.next ?? data.next_page ?? data.nextPage ?? links.next;
@@ -296,12 +231,8 @@ function nextPage(payload: unknown, current: string, initial: string, provider: 
   }
   if (!target) return undefined;
   const base = new URL(initial);
-  const isCodex = provider.kind === 'codex';
-  const allowedKeys = isCodex ? new Set([...queryKeys, 'client_version']) : messagesCatalog ? new Set([...queryKeys, 'after_id', 'before_id']) : queryKeys;
-  const initialVersions = base.searchParams.getAll('client_version');
-  const nextVersions = target.searchParams.getAll('client_version');
-  const invalidVersion = isCodex && (initialVersions.length !== 1 || nextVersions.length !== 1 || nextVersions[0] !== initialVersions[0]);
-  if (target.origin !== base.origin || target.pathname !== base.pathname || target.username || target.password || target.hash || invalidVersion || [...target.searchParams.keys()].some(key => !allowedKeys.has(key))) {
+  const allowedKeys = messagesCatalog ? new Set([...queryKeys, 'after_id', 'before_id']) : queryKeys;
+  if (target.origin !== base.origin || target.pathname !== base.pathname || target.username || target.password || target.hash || [...target.searchParams.keys()].some(key => !allowedKeys.has(key))) {
     throw new CatalogFailure('invalid-response', '模型目录分页离开了当前模型接口，已停止请求。');
   }
   return target.toString();
@@ -314,7 +245,7 @@ export class ModelCatalog {
   private readonly cache = new Map<string, CachedDiscovery>();
   private readonly revisions = new Map<string, number>();
   private readonly parameterPreviews = new Map<string, { preview: ParameterPreview; originals: Map<string, Model>; fingerprint: string; expiresAt: number }>();
-  constructor(private readonly store: CatalogStore, private readonly oauth: CatalogOAuth, private readonly options: { fetch?: typeof fetch; now?: () => number; nativeModels?: (provider: Provider, signal: AbortSignal) => Promise<Response | undefined> } = {}) {
+  constructor(private readonly store: CatalogStore, private readonly api: CatalogApi, options: { fetch?: typeof fetch; now?: () => number; } = {}) {
     this.fetcher = options.fetch ?? fetch;
     this.now = options.now ?? (() => Date.now());
   }
@@ -365,23 +296,16 @@ export class ModelCatalog {
     let statusCode: number | undefined;
     try {
       if (!provider) throw new CatalogFailure('invalid-provider', '供应商不存在。');
-      if (provider.presetId === 'jetbrains-central') throw new CatalogFailure('invalid-provider', 'JetBrains 订阅接入已移除，请选择其他模型来源。');
-      const publicGoCatalog = !provider.hasSecret && provider.kind === 'opencode-go' && provider.baseUrl === OPENCODE_GO_BASE_URL;
-      if (!provider.hasSecret && !publicGoCatalog) throw new CatalogFailure('missing-credentials', (provider.kind === 'openai-compatible' || provider.kind === 'opencode-go') ? '请先保存 API Key，再获取模型列表。' : '请先完成订阅授权，再获取模型列表。');
+      const publicDirectory = openCodeDirectory(provider);
+      if (!provider.hasSecret && !publicDirectory) throw new CatalogFailure('missing-credentials', '请先保存 API Key，再获取模型列表。');
       const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-      // Resolve the narrow main-process port once. Ordinary providers return
-      // undefined and continue through the authenticated HTTP catalog path.
-      const nativeResponse = await this.options.nativeModels?.(provider, signal);
-      const useNativeCatalog = Boolean(provider.nativeAdapter || nativeResponse);
-      const messagesCatalog = !useNativeCatalog && provider.kind === 'openai-compatible' && (presetById(provider.presetId)?.defaultWireApi === 'messages'
-        || !isTraeRelayProvider(provider) && this.store.listModels().some(model => model.providerId === providerId && model.wireApi === 'messages'));
-      // Preparing the request also refreshes native subscription credentials.
+      const messagesCatalog = !publicDirectory && (presetById(provider.presetId)?.defaultWireApi === 'messages'
+        || provider.presetId === 'custom' && this.store.listModels().some(model => model.providerId === providerId && model.wireApi === 'messages'));
       const expected = messagesCatalog ? anthropicEndpoint(provider.baseUrl, '/models') : modelCatalogEndpoint(provider);
       let request: PreparedUpstream;
-      try { request = useNativeCatalog || publicGoCatalog ? { url: expected, headers: {}, body: {} } : await this.oauth.prepareRequest(provider, messagesCatalog ? '/v1/models' : '/models', {}); }
-      catch {
-        throw new CatalogFailure('authentication', (provider.kind === 'openai-compatible' || provider.kind === 'opencode-go') ? '无法准备 API 凭据，请重新保存 API Key。' : '无法准备订阅授权，请在授权中心检查账号或重新登录。'); }
-      if (provider.kind === 'copilot' ? !isCopilotUpstream(request.url, '/models') : request.url !== expected) throw new CatalogFailure('invalid-provider', '模型目录请求地址与当前供应商不一致。');
+      try { request = publicDirectory ? { url: expected, headers: {}, body: {} } : await this.api.prepareRequest(provider, messagesCatalog ? '/v1/models' : '/models', {}); }
+      catch { throw new CatalogFailure('authentication', '无法准备 API 凭据，请重新保存 API Key。'); }
+      if (request.url !== expected) throw new CatalogFailure('invalid-provider', '模型目录请求地址与当前供应商不一致。');
       if (messagesCatalog) {
         // 修改点：custom 来源已明确选择 Messages 时使用 Anthropic 目录合同。
         // 凭据只由主进程授权器提供，所选鉴权方式必须与 Claude 实际配置一致。
@@ -395,42 +319,27 @@ export class ModelCatalog {
       let totalBytes = 0;
       const visited = new Set<string>();
       const models = new Map<string, Omit<DiscoveredModel, 'alias'>>();
-      let history: DiscoveryResult['history'];
       for (let page = 0; next; page++) {
         if (page >= MAX_PAGES || visited.has(next)) throw new CatalogFailure('invalid-response', '模型目录分页过多或重复，已停止请求；没有保存不完整的目录。');
         visited.add(next);
-        const response = useNativeCatalog
-          ? nativeResponse
-          : await this.fetcher(next, { method: 'GET', headers: request.headers, redirect: 'error', signal });
-        if (!response) throw new CatalogFailure('invalid-provider', '此账号的内置适配器不可用，请重新导入账号。');
+        const response = await this.fetcher(next, { method: 'GET', headers: request.headers, redirect: 'error', signal });
         statusCode = response.status;
         if (!response.ok) { await response.body?.cancel(); throw httpFailure(response.status); }
         const result = await boundedJson(response, signal);
-        history = nativeCatalogHistory(result.data, provider, useNativeCatalog);
         totalBytes += result.bytes;
         if (totalBytes > MAX_TOTAL_BYTES) throw new CatalogFailure('invalid-response', '模型目录累计响应过大，已停止读取。');
-        const rawEntries = modelEntries(result.data, provider);
+        const rawEntries = modelEntries(result.data);
         if (rawEntries.length > MAX_MODELS) throw new CatalogFailure('invalid-response', '模型目录条目过多，已停止读取。');
-        const entries = rawEntries.filter(entry => !hiddenModel(entry, provider));
+        const entries = rawEntries;
         for (const entry of entries) {
           const model = parseModel(entry, provider, messagesCatalog);
           if (!model) continue;
-          const row = object(entry), visibility = history ? row.modeldock_catalog_visibility : subscriptionCatalogVisibility(entry, provider);
           const candidate = models.get(model.upstreamId) ?? model;
-          if (visibility === 'current' || (visibility === 'historical' && !candidate.catalogVisibility)) candidate.catalogVisibility = visibility;
-          if (history && row.modeldock_catalog_importable === false) {
-            candidate.catalogImportable = false;
-            const reason = row.modeldock_catalog_blocked_reason;
-            if (history.source === 'trae-client' && (reason === 'account-access' || reason === 'access-unknown') && candidate.catalogBlockedReason !== 'account-access') {
-              candidate.catalogBlockedReason = reason;
-            }
-          }
           models.set(model.upstreamId, candidate);
           if (models.size > MAX_MODELS) throw new CatalogFailure('invalid-response', '模型目录条目过多，已停止读取。');
         }
         if (entries.length > 0 && models.size === 0) throw new CatalogFailure('invalid-response', '模型目录没有有效的模型 ID。');
-        next = nextPage(result.data, next, request.url, provider, messagesCatalog);
-        if (useNativeCatalog && next) throw new CatalogFailure('invalid-response', '内置适配器返回了无效的分页目录。');
+        next = nextPage(result.data, next, request.url, messagesCatalog);
       }
       const currentProvider = this.store.getProvider(providerId);
       if (!currentProvider || this.revisions.get(providerId) !== revision || fingerprint(currentProvider) !== sourceFingerprint) {
@@ -451,20 +360,18 @@ export class ModelCatalog {
         for (const key of MODEL_SPEC_FIELDS) delete discovered[key];
         return { ...discovered, alias, existingModelId: existing.id, displayName: existing.displayName, wireApi: existing.wireApi,
           contextWindow: existing.contextWindow, tools: existing.tools, vision: existing.vision, ...modelSpecs(existing),
-          ...(!existing.reasoningEfforts?.length && existing.thinking !== false && model.catalogImportable !== false && model.wireApi === existing.wireApi && model.reasoningEfforts?.length && !model.metadataInferred?.includes('reasoningEfforts')
+          ...(!existing.reasoningEfforts?.length && existing.thinking !== false && model.wireApi === existing.wireApi && model.reasoningEfforts?.length && !model.metadataInferred?.includes('reasoningEfforts')
             ? { availableReasoning: { levels: model.reasoningEfforts, defaultLevel: model.defaultReasoningEffort } } : {}),
           ...(existing.reasoningEfforts ? { reasoningEfforts: [...existing.reasoningEfforts] } : {}),
           ...(existing.defaultReasoningEffort ? { defaultReasoningEffort: existing.defaultReasoningEffort } : {}) };
       });
-      history ??= subscriptionCatalogHistory(provider, discovered);
       this.cache.set(providerId, { fingerprint: fingerprint(provider), expiresAt: this.now() + CACHE_LIFETIME_MS, upstream: models, models: new Map(discovered.map(model => [model.upstreamId, structuredClone(model)])) });
-      return { ok: true, providerId, statusCode, message: `已读取模型目录，发现 ${discovered.length} 个模型。目录可见性不代表模型调用已验证。`, models: discovered, ...(history ? { history } : {}) };
+      return { ok: true, providerId, statusCode, message: `已读取模型目录，发现 ${discovered.length} 个模型。目录可见性不代表模型调用已验证。`, models: discovered };
     } catch (error) {
       // Upstream bodies and arbitrary exception text can contain credentials.
-      const failure = error instanceof CatalogFailure ? error : error instanceof TraeNativeAccountError
-        ? new CatalogFailure('authentication', error.message, 401) : error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+      const failure = error instanceof CatalogFailure ? error : error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
         ? new CatalogFailure('timeout', '获取模型目录超时，请检查网络后重试。')
-        : new CatalogFailure('network', '无法读取模型目录，请检查网络、API 地址或订阅授权状态后重试。');
+        : new CatalogFailure('network', '无法读取模型目录，请检查网络和 API 地址后重试。');
       return { ok: false, providerId, statusCode: failure.statusCode ?? statusCode, errorCategory: failure.category, message: failure.message, models: [] };
     }
   }
@@ -519,10 +426,6 @@ export class ModelCatalog {
         continue;
       }
       if (saved) { skipped.push(selection.upstreamId); continue; }
-      if (found.catalogImportable === false) {
-        const reason = found.catalogBlockedReason ? catalogAccessMessages[found.catalogBlockedReason] : '尚未核实可用的官方调用通道，暂不能添加。';
-        throw new Error(`「${found.upstreamId}」${reason}`);
-      }
       const requestedAlias = selection.alias === undefined ? undefined : safeText(selection.alias, 400);
       if (requestedAlias !== undefined && (!requestedAlias || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(requestedAlias))) throw new Error('模型别名只能包含字母、数字和 . _ : / -。');
       const alias = suggestModelAlias(providerId, requestedAlias || found.alias, plannedModels);
@@ -531,8 +434,7 @@ export class ModelCatalog {
       const displayName = selection.displayName === undefined ? found.displayName : safeText(selection.displayName);
       if (!displayName) throw new Error('模型显示名称无效。');
       const wireApi = selection.wireApi ?? found.wireApi;
-      if (!['chat-completions', 'responses', 'messages'].includes(wireApi) || (provider.kind === 'codex' || provider.kind === 'grok') && wireApi !== 'responses'
-        || (provider.kind === 'copilot' || provider.kind === 'opencode-go') && wireApi === 'messages') throw new Error('模型协议无效；Codex 和 Grok 订阅仅支持原生 Responses，Copilot 和 OpenCode Go 使用 Chat 或 Responses。');
+      if (!['chat-completions', 'responses', 'messages'].includes(wireApi) || openCodeDirectory(provider) && wireApi !== found.wireApi) throw new Error('模型协议与供应商目录不符。');
       const contextWindow = selection.contextWindow ?? found.contextWindow;
       const tools = selection.tools ?? found.tools;
       const vision = selection.vision ?? found.vision;

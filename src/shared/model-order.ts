@@ -1,6 +1,3 @@
-import type { DiscoveryResult } from './catalog-types';
-
-type CatalogSource = NonNullable<DiscoveryResult['history']>['source'];
 const otherKey = '#other';
 
 // Family names and version information describe the upstream ID, independent of the editable alias.
@@ -24,13 +21,10 @@ const versionNumber = /(?:^|[-_:. ])(?:[vrkm])?(\d{1,3}(?:\.\d{1,3}|-\d{1,2})*)(
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
-function describeModel(id: string, source?: CatalogSource) {
+function describeModel(id: string) {
   const path = id.trim().toLowerCase().split('/');
   const rawLeaf = path.pop() || '';
-  // TRAE used this config ID for the Seed-Code entry in its historical directory.
-  const leaf = source === 'trae-client' && id.toLowerCase() === 'doubao_1_6'
-    ? 'seed-code'
-    : rawLeaf.replace(/^chatgpt(?=[-\d])/, 'gpt').replace(/^doubao-(?=seed(?:-|$))/, '');
+  const leaf = rawLeaf.replace(/^chatgpt(?=[-\d])/, 'gpt').replace(/^doubao-(?=seed(?:-|$))/, '');
   const date = leaf.match(snapshotDate);
   const name = date ? leaf.replace(snapshotDate, '') : leaf;
   const prefix = prefixes.find(p => name.startsWith(p) && /^(?:$|[-_:. \d])/.test(name.slice(p.length)));
@@ -65,9 +59,9 @@ function compareModels(a: Order, b: Order): number {
   return compareNames(b.date, a.date) || compareNames(a.leaf, b.leaf) || compareNames(a.id, b.id);
 }
 
-export function groupModelsBySeries<T extends { upstreamId: string }>(models: readonly T[], source?: CatalogSource) {
+export function groupModelsBySeries<T extends { upstreamId: string }>(models: readonly T[]) {
   const groups = new Map<string, { key: string; label: string; entries: { model: T; order: Order }[] }>();
-  const entries = models.map(model => ({ model, order: describeModel(model.upstreamId, source) }));
+  const entries = models.map(model => ({ model, order: describeModel(model.upstreamId) }));
   const versionedKeys = new Set(entries.filter(entry => entry.order.version.length).map(entry => entry.order.key));
   for (const entry of entries) {
     const { order } = entry;

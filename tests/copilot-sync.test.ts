@@ -160,14 +160,19 @@ describe('running Copilot app synchronization and encrypted ownership recovery',
     const f = exclusiveFixture(); await f.apply({ providers: [] });
     expect([...f.app.providers.keys()]).toEqual(['account']); expect(f.app.secrets.has(FOREIGN)).toBe(false); expect(f.store.state().ownedProviderIds).toEqual([]);
   });
-  it('official restore uses exclusive native clearing even when the saved sync preference was managed, and preserves GitHub account sources', async () => {
-    const f = exclusiveFixture(), account = structuredClone(f.app.providers.get('account'));
+  it('restores only owned native providers and keys even if an older scope requested exclusive sync', async () => {
+    const f = exclusiveFixture();
+    const before = structuredClone({ providers: [...f.app.providers], models: [...f.app.models], secrets: [...f.app.secrets] });
+    await f.apply(makePlan(), 'managed');
+    expect(f.app.providers.has(A)).toBe(true); expect(f.app.secrets.has(A)).toBe(true);
+    const start = f.app.mutations.length;
     await restoreOfficialConfig(f.store, 'copilot', f.store.dataDir, join(f.store.dataDir, 'backups'), f.store.dataDir, { copilotHome: home,
-      copilotOptions: { openClient: f.app.open, syncScope: 'managed', captureCredentials: f.captureCredentials, restoreCredentials: f.restoreCredentials } });
-    expect([...f.app.providers.keys()]).toEqual(['account']); expect(f.app.providers.get('account')).toEqual(account);
-    expect(f.app.secrets.has(FOREIGN)).toBe(false); expect(f.calls).toEqual(['capture']);
-    expect(f.store.backups).toHaveLength(1); expect(f.store.state().ownedProviderIds).toEqual([]);
-    expect(f.app.mutations.map(command => command.type)).toEqual(['delete_model_provider']);
+      copilotOptions: { openClient: f.app.open, syncScope: 'selected', captureCredentials: f.captureCredentials, restoreCredentials: f.restoreCredentials } });
+    expect([...f.app.providers]).toEqual(before.providers);
+    expect([...f.app.models]).toEqual(before.models);
+    expect([...f.app.secrets]).toEqual(before.secrets);
+    expect(f.store.state().ownedProviderIds).toEqual([]);
+    expect(f.app.mutations.slice(start)).toEqual([expect.objectContaining({ type: 'delete_model_provider', provider_id: A })]);
   });
   it('does not delete foreign sources or claim candidate IDs when opaque capture fails before mutation', async () => {
     const f = exclusiveFixture(), before = structuredClone([...f.app.providers]); f.setCaptureError(true);
@@ -457,7 +462,7 @@ describe('explicit Copilot single-step undo through native registry and opaque c
   it('restores the pre-burst binding with the running Copilot native checkpoint and keeps unrelated binding notes', async () => {
     const f = setup();
     const before: ToolBinding = { id: 'copilot', name: 'Copilot', note: 'Original note', enabled: false, providerIds: [], modelIds: [], defaultModelId: '', mode: 'direct', copilotSyncScope: 'selected' };
-    let binding: ToolBinding = { ...before, enabled: true, providerIds: ['fixture-source'], modelIds: ['fixture-model'], defaultModelId: 'fixture-model', mode: 'aggregate' };
+    let binding: ToolBinding = { ...before, enabled: true, providerIds: ['fixture-source'], modelIds: ['fixture-model'], defaultModelId: 'fixture-model', mode: 'direct' };
     const store = Object.assign(f.store, { listBindings: () => [structuredClone(binding)], restoreBindingSelection: (saved: ToolBinding) => { binding = { ...structuredClone(saved), name: binding.name, note: binding.note }; } });
     const manager = new ToolSyncUndoManager(store, { appData: join(tmpdir(), 'fixture-appdata'), homeDirectory: home, copilotHome: home, copilotOptions: f.options });
     await manager.run('copilot', before, () => f.apply(makePlan())); expect(manager.status('copilot').available).toBe(true);
@@ -466,9 +471,9 @@ describe('explicit Copilot single-step undo through native registry and opaque c
     await manager.undo('copilot'); expect(binding).toMatchObject({ enabled: false, providerIds: [], modelIds: [], defaultModelId: '', note: 'New unrelated note' });
     expect(f.app.providers.has(FOREIGN)).toBe(true); expect(manager.status('copilot').available).toBe(false);
   });
-  it('checkpoints the in-flight Copilot plan even if a later selection was saved during gateway startup', async () => {
+  it('checkpoints the in-flight Copilot plan even if a later selection was saved during a native registry write', async () => {
     const f = setup();
-    const before: ToolBinding = { id: 'copilot', name: 'Copilot', note: '', mode: 'auto', enabled: false, providerIds: [], modelIds: [], defaultModelId: '' };
+    const before: ToolBinding = { id: 'copilot', name: 'Copilot', note: '', mode: 'direct', enabled: false, providerIds: [], modelIds: [], defaultModelId: '' };
     const first = { ...before, enabled: true, providerIds: ['first'] };
     let latest: ToolBinding = { ...first, providerIds: ['first', 'second'] };
     const store = Object.assign(f.store, { listBindings: () => [structuredClone(latest)], restoreBindingSelection: (saved: ToolBinding) => { latest = structuredClone(saved); } });

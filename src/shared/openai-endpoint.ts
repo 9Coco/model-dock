@@ -8,6 +8,6 @@ export function openAiBaseUrl(value: string): string {
     if (url.origin === DEEPSEEK_OPENAI_BASE && !url.username && !url.password && !url.search && !url.hash
       && /^\/anthropic(?:\/v1)?(?:\/messages)?$/.test(path)) return DEEPSEEK_OPENAI_BASE;
     if (/(?:^|\/)anthropic(?:\/v1)?(?:\/messages)?$|\/messages$/.test(path)) return '';
-  } catch { /* Other client and gateway checks validate the configured URL. */ }
+  } catch { /* Other client checks validate the configured URL. */ }
   return base;
 }

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "verifiedAt": "2026-10-10",
+  "verifiedAt": "2026-12-13",
   "records": [
     {
       "ids": [
@@ -2146,6 +2146,46 @@
     },
     {
       "ids": [
+        "gpt-6.3-astra"
+      ],
+      "vendor": "openai",
+      "contextWindow": 1050000,
+      "contextLimitType": "combined",
+      "maxInputTokens": 922000,
+      "maxOutputTokens": 128000,
+      "vision": true,
+      "tools": true,
+      "toolsByWireApi": {
+        "responses": true,
+        "chat-completions": false
+      },
+      "thinking": true,
+      "thinkingCanDisable": false,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultReasoningEffort": "medium",
+      "reasoningApis": [
+        "chat-completions",
+        "responses"
+      ],
+      "supportedWireApis": [
+        "chat-completions",
+        "responses"
+      ],
+      "verifiedAt": "2026-12-13",
+      "sourceUrls": [
+        "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+        "https://developers.openai.com/api/docs/guides/latest-model"
+      ],
+      "notes": ["OpenAI API limits. Use Responses for agent tools. Medium is the ModelDock default."]
+    },
+    {
+      "ids": [
         "gpt-6.2-astra"
       ],
       "vendor": "openai",
@@ -3384,6 +3424,136 @@
       ],
       "reasoningApis": [
         "chat-completions"
+      ]
+    },
+    {
+      "ids": [
+        "gemini-4-hydrogen"
+      ],
+      "vendor": "google",
+      "contextWindow": 1048576,
+      "contextLimitType": "combined",
+      "maxOutputTokens": 65536,
+      "vision": true,
+      "tools": true,
+      "thinking": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "defaultReasoningEffort": "medium",
+      "reasoningApis": [
+        "chat-completions"
+      ],
+      "supportedWireApis": [
+        "chat-completions"
+      ],
+      "verifiedAt": "2026-12-13",
+      "sourceUrls": [
+        "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+        "https://aistudio.google.com/docs/openai"
+      ],
+      "notes": [
+        "The synchronous output budget shares the unified context. Long decode is a separate API feature."
+      ]
+    },
+    {
+      "ids": [
+        "gemini-4-neon"
+      ],
+      "vendor": "google",
+      "contextWindow": 1048576,
+      "contextLimitType": "combined",
+      "maxOutputTokens": 65536,
+      "vision": true,
+      "tools": true,
+      "thinking": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "defaultReasoningEffort": "medium",
+      "reasoningApis": [
+        "chat-completions"
+      ],
+      "supportedWireApis": [
+        "chat-completions"
+      ],
+      "verifiedAt": "2026-12-13",
+      "sourceUrls": [
+        "https://aistudio.google.com/docs/models/gemini-4-neon",
+        "https://aistudio.google.com/docs/openai"
+      ],
+      "notes": [
+        "The synchronous output budget shares the unified context. Long decode is a separate API feature."
+      ]
+    },
+    {
+      "ids": [
+        "gemini-4-carbon"
+      ],
+      "vendor": "google",
+      "contextWindow": 1048576,
+      "contextLimitType": "combined",
+      "maxOutputTokens": 65536,
+      "vision": true,
+      "tools": true,
+      "thinking": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "defaultReasoningEffort": "medium",
+      "reasoningApis": [
+        "chat-completions"
+      ],
+      "supportedWireApis": [
+        "chat-completions"
+      ],
+      "verifiedAt": "2026-12-13",
+      "sourceUrls": [
+        "https://aistudio.google.com/docs/models/gemini-4-carbon",
+        "https://aistudio.google.com/docs/openai"
+      ],
+      "notes": [
+        "The synchronous output budget shares the unified context. Long decode is a separate API feature."
+      ]
+    },
+    {
+      "ids": [
+        "gemini-4-argon"
+      ],
+      "vendor": "google",
+      "contextWindow": 1048576,
+      "contextLimitType": "combined",
+      "maxOutputTokens": 65536,
+      "vision": true,
+      "tools": true,
+      "thinking": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "defaultReasoningEffort": "medium",
+      "reasoningApis": [
+        "chat-completions"
+      ],
+      "supportedWireApis": [
+        "chat-completions"
+      ],
+      "verifiedAt": "2026-12-13",
+      "sourceUrls": [
+        "https://aistudio.google.com/docs/models/gemini-4-argon",
+        "https://aistudio.google.com/docs/openai"
+      ],
+      "notes": [
+        "The synchronous output budget shares the unified context. Long decode is a separate API feature."
       ]
     },
     {

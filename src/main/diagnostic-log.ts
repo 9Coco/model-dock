@@ -1,103 +1,103 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeSync, type Stats } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { DIAGNOSTIC_MESSAGES, DIAGNOSTIC_OPERATIONS, type DiagnosticContext, type DiagnosticEntry, type DiagnosticErrorDescription, type DiagnosticEvent, type DiagnosticLevel, type DiagnosticMessage, type DiagnosticQuery, type DiagnosticSnapshot } from '../shared/diagnostic-types';
+import { activeToolIds } from '../shared/tool-categories';
+import { DIAGNOSTIC_MESSAGES, DIAGNOSTIC_OPERATIONS, DIAGNOSTIC_OUTCOMES, DIAGNOSTIC_STAGES, type DiagnosticContext, type DiagnosticEntry, type DiagnosticErrorDescription, type DiagnosticEvent, type DiagnosticLevel, type DiagnosticMessage, type DiagnosticQuery, type DiagnosticSnapshot } from '../shared/diagnostic-types';
 
 const LEVELS = ['info', 'warn', 'error'] as const;
-const OUTCOMES = ['success', 'failure', 'cancelled', 'skipped', 'model-required', 'configuration', 'authentication', 'permission', 'model', 'rate-limit', 'upstream', 'network', 'timeout', 'invalid-response', 'missing-credentials', 'unsupported', 'invalid-provider', 'region', 'device-disabled', 'denied', 'expired', 'blocked', 'pending', 'complete', 'error', 'ready', 'stale', 'unavailable', 'not-queried', 'crashed', 'oom', 'killed', 'launch-failed', 'clean-exit'] as const;
-const STAGES = ['startup', 'shutdown', 'store', 'vault', 'window', 'renderer', 'gateway', 'provider', 'account', 'model-list', 'inference', 'configuration', 'oauth', 'refresh', 'callback', 'mcp', 'skills', 'diagnostics', 'device-code', 'device-poll', 'token-exchange', 'account-info', 'discovery', 'storage', 'preferences', 'proxy', 'managers', 'runtime', 'model-inference', 'model-catalog', 'github-profile', 'quota-query', 'token-refresh'] as const;
 const ERROR_NAMES = ['Error', 'TypeError', 'RangeError', 'SyntaxError', 'URIError', 'EvalError', 'ReferenceError', 'AggregateError', 'AbortError', 'TimeoutError', 'FetchError'] as const;
-// 修改点：Chromium 的网络失败常只写入 message；仅允许现有授权网络诊断的封闭错误码。
+// 修改点：Chromium 的网络失败常只写入 message；仅记录识别出的网络错误码。
 const CHROMIUM_NETWORK_CODES = ['ERR_TIMED_OUT', 'ERR_CONNECTION_TIMED_OUT', 'ERR_PROXY_CONNECTION_FAILED', 'ERR_TUNNEL_CONNECTION_FAILED', 'ERR_NAME_NOT_RESOLVED', 'ERR_CONNECTION_REFUSED', 'ERR_CONNECTION_CLOSED', 'ERR_CONNECTION_RESET', 'ERR_CERT_AUTHORITY_INVALID', 'ERR_CERT_DATE_INVALID', 'ERR_CERT_COMMON_NAME_INVALID', 'ERR_NETWORK_CHANGED', 'ERR_INTERNET_DISCONNECTED', 'ERR_ABORTED', 'ERR_BLOCKED_BY_CLIENT', 'ERR_FAILED', 'ERR_INVALID_RESPONSE', 'ERR_UNSAFE_REDIRECT', 'ERR_UNEXPECTED_PROXY_AUTH', 'ERR_PROXY_AUTH_UNSUPPORTED', 'ERR_NO_SUPPORTED_PROXIES', 'ERR_ADDRESS_UNREACHABLE'] as const;
 const NETWORK_CODES = ['ECONNREFUSED', 'ECONNRESET', 'ECONNABORTED', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'EADDRINUSE', 'EADDRNOTAVAIL', 'ENETUNREACH', 'EHOSTUNREACH', 'EPIPE', 'ERR_NETWORK', 'ERR_ABORTED', 'ABORT_ERR', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_CERT_AUTHORITY_INVALID', 'EACCES', 'EPERM', 'ENOSPC', 'EIO', 'EMFILE', 'ENOENT', ...CHROMIUM_NETWORK_CODES] as const;
-const ROUTES = ['/copilot_internal/v2/token', '/login/device/code', '/login/oauth/access_token', '/oauth/token', '/oauth/authorize', '/chat/completions', '/completions', '/responses', '/messages', '/models', '/health', '/readyz'] as const;
+const ROUTES = ['/chat/completions', '/responses', '/messages', '/models'] as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const UNAVAILABLE = '诊断日志暂不可用；请检查资料目录权限、可用磁盘空间或目录链接。';
 const PROJECT_FRAME_FILES = new Set([
   'src/main/adapters.ts',
+  'src/main/anthropic-endpoint.ts',
+  'src/main/api-client.ts',
   'src/main/app-icon.ts',
-  'src/main/auth-center.ts',
-  'src/main/auth-network-smoke.ts',
-  'src/main/auth-quota-fixtures.ts',
-  'src/main/auth-quota-smoke.ts',
   'src/main/catalog.ts',
+  'src/main/claude-config.ts',
   'src/main/clipboard-text.ts',
-  'src/main/codex-catalog-smoke.ts',
-  'src/main/compact-ui-smoke.ts',
-  'src/main/connection-test-smoke.ts',
+  'src/main/config-journal.ts',
+  'src/main/connection-keys.ts',
   'src/main/connection-test.ts',
-  'src/main/copilot-auth.ts',
+  'src/main/copilot-cli-config.ts',
   'src/main/copilot-credentials-linux.ts',
   'src/main/copilot-credentials.ts',
-  'src/main/copilot-desktop-smoke.ts',
   'src/main/copilot-desktop.ts',
   'src/main/copilot-process-linux.ts',
   'src/main/copilot-process.ts',
-  'src/main/copilot-provider.ts',
   'src/main/copilot-sync.ts',
   'src/main/credentials.ts',
   'src/main/diagnostic-log.ts',
   'src/main/diagnostic-operations.ts',
-  'src/main/dsh-config-smoke.ts',
-  'src/main/dsh-config.ts',
-  'src/main/dsh-profile-worker.ts',
-  'src/main/dsh-profile.ts',
-  'src/main/dsh-runtime.ts',
-  'src/main/gateway-startup-smoke.ts',
-  'src/main/gateway.ts',
-  'src/main/jetbrains-completion.ts',
-  'src/main/grok-login-smoke.ts',
+  'src/main/edit-context-menu.ts',
+  'src/main/jsonc-edit.ts',
+  'src/main/junie-acp.ts',
+  'src/main/junie-config.ts',
+  'src/main/linux-instance-guard.ts',
   'src/main/main.ts',
-  'src/main/mcp.ts',
-  'src/main/model-names-smoke.ts',
-  'src/main/network-diagnostic.ts',
-  'src/main/network-proxy.ts',
-  'src/main/oauth.ts',
+  'src/main/model-parameter-updates.ts',
   'src/main/opencode-paths.ts',
   'src/main/preload.ts',
-  'src/main/provider-duplicate-smoke.ts',
+  'src/main/private-file.ts',
   'src/main/provider-removal.ts',
   'src/main/runtime-mode.ts',
   'src/main/settings.ts',
-  'src/main/sidebar-scroll-smoke.ts',
-  'src/main/skills.ts',
   'src/main/store.ts',
   'src/main/system-network.ts',
-  'src/main/tool-icons-smoke.ts',
   'src/main/tool-restore-binding.ts',
-  'src/main/tool-restore-smoke.ts',
   'src/main/tool-restore.ts',
-  'src/main/tool-selection-smoke.ts',
+  'src/main/tool-sync-undo.ts',
   'src/main/vault.ts',
-  'src/renderer/AccountAvatar.tsx',
+  'src/main/vscode-config.ts',
+  'src/main/vscode-model-file.ts',
+  'src/main/wayland-color.ts',
+  'src/main/window-presentation.ts',
   'src/renderer/App.tsx',
-  'src/renderer/AuthPanel.tsx',
-  'src/renderer/DiagnosticsPanel.tsx',
-  'src/renderer/MaterialIcon.tsx',
-  'src/renderer/McpPanel.tsx',
-  'src/renderer/ModelDiscovery.tsx',
-  'src/renderer/ProviderDuplicates.tsx',
-  'src/renderer/SettingsPanel.tsx',
-  'src/renderer/SkillsPanel.tsx',
-  'src/renderer/ToolIcon.tsx',
   'src/renderer/components.tsx',
+  'src/renderer/ConnectionFields.tsx',
+  'src/renderer/ContextMenu.tsx',
+  'src/renderer/DiagnosticsPanel.tsx',
   'src/renderer/main.tsx',
+  'src/renderer/MaterialIcon.tsx',
+  'src/renderer/ModelDiscovery.tsx',
+  'src/renderer/ModelListViewport.tsx',
+  'src/renderer/ModelParameters.tsx',
+  'src/renderer/ModelSeriesIcon.tsx',
+  'src/renderer/ProviderDuplicates.tsx',
+  'src/renderer/ProviderIcon.tsx',
+  'src/renderer/ProviderNavigation.tsx',
+  'src/renderer/renderer-diagnostics.ts',
+  'src/renderer/ResizableSidebar.tsx',
+  'src/renderer/SettingsPanel.tsx',
   'src/renderer/theme.ts',
-  'src/shared/auth-avatar.ts',
-  'src/shared/auth-types.ts',
+  'src/renderer/tool-auto-sync.ts',
+  'src/renderer/ToolIcon.tsx',
+  'src/renderer/ToolNavigation.tsx',
   'src/shared/bindings.ts',
   'src/shared/catalog-types.ts',
+  'src/shared/claude.ts',
   'src/shared/connection-types.ts',
   'src/shared/diagnostic-types.ts',
-  'src/shared/mcp-types.ts',
+  'src/shared/model-draft.ts',
+  'src/shared/model-metadata.ts',
   'src/shared/model-names.ts',
-  'src/shared/network-types.ts',
+  'src/shared/model-order.ts',
+  'src/shared/openai-endpoint.ts',
+  'src/shared/opencode.ts',
   'src/shared/presets.ts',
   'src/shared/provider-duplicates.ts',
-  'src/shared/quota-display.ts',
   'src/shared/settings-types.ts',
-  'src/shared/skill-types.ts',
+  'src/shared/sidebar-layout.ts',
+  'src/shared/single-entry.ts',
+  'src/shared/tool-capabilities.ts',
+  'src/shared/tool-categories.ts',
+  'src/shared/tool-sync-types.ts',
   'src/shared/types.ts',
+  'src/shared/vscode-deepseek.ts',
   'dist-electron/main.cjs',
 ]);
 const MAX_LINE_BYTES = 4096;
@@ -173,9 +173,9 @@ function sanitizeContext(value: unknown): DiagnosticContext {
   const source = plain(value); if (!source) return {};
   const result: Record<string, unknown> = {};
   const enums: Record<string, readonly string[]> = {
-    operation: DIAGNOSTIC_OPERATIONS, outcome: OUTCOMES, stage: STAGES,
+    operation: DIAGNOSTIC_OPERATIONS, outcome: DIAGNOSTIC_OUTCOMES, stage: DIAGNOSTIC_STAGES,
     platform: ['linux', 'win32', 'darwin'], runtimeMode: ['production', 'development', 'smoke'],
-    toolId: ['codex', 'opencode', 'opencode-desktop', 'dsh', 'vscode', 'copilot', 'copilot-cli', 'claude-code', 'junie', 'air', 'webstorm', 'intellij-idea', 'rider', 'pycharm'], errorName: ERROR_NAMES, networkCode: NETWORK_CODES,
+    toolId: activeToolIds, errorName: ERROR_NAMES, networkCode: NETWORK_CODES,
     wireApi: ['chat-completions', 'responses', 'anthropic-messages', 'messages'],
     responseStatus: ['completed', 'incomplete', 'failed', 'in_progress', 'unknown'],
     incompleteReason: ['max_output_tokens', 'content_filter', 'missing', 'unknown'],
@@ -185,12 +185,12 @@ function sanitizeContext(value: unknown): DiagnosticContext {
   const traceId = field(source, 'traceId'); if (typeof traceId === 'string' && UUID.test(traceId)) result.traceId = traceId.toLowerCase();
   const version = field(source, 'version'); if (typeof version === 'string' && /^\d{1,5}\.\d{1,5}\.\d{1,5}(?:-(?:alpha|beta|rc)\.\d{1,5})?$/.test(version)) result.version = version;
   for (const key of ['providerId', 'modelId']) { const safe = safeIdentifier(field(source, key)); if (safe) result[key] = safe; }
-  for (const [key, min, max] of [['modelCount', 0, 1_000_000], ['statusCode', 100, 599], ['port', 0, 65535], ['exitCode', -2147483648, 2147483647], ['responseBytes', 0, 1024 * 1024 * 1024], ['outputItems', 0, 1_000_000], ['outputTokens', 0, 1_000_000_000], ['reasoningTokens', 0, 1_000_000_000]] as const) {
+  for (const [key, min, max] of [['modelCount', 0, 1_000_000], ['statusCode', 100, 599], ['exitCode', -2147483648, 2147483647], ['responseBytes', 0, 1024 * 1024 * 1024], ['outputItems', 0, 1_000_000], ['outputTokens', 0, 1_000_000_000], ['reasoningTokens', 0, 1_000_000_000]] as const) {
     const safe = integer(field(source, key), min, max); if (safe !== undefined) result[key] = safe;
   }
   const duration = field(source, 'durationMs');
   if (typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 && duration <= 24 * 60 * 60 * 1000) result.durationMs = Math.round(duration);
-  for (const key of ['autoStart', 'hasOutputText', 'hasReasoning']) if (typeof field(source, key) === 'boolean') result[key] = field(source, key);
+  for (const key of ['hasOutputText', 'hasReasoning']) if (typeof field(source, key) === 'boolean') result[key] = field(source, key);
   const endpoint = sanitizeDiagnosticEndpoint(field(source, 'endpoint')); if (endpoint) result.endpoint = endpoint;
   const frames = field(source, 'projectFrames');
   if (Array.isArray(frames)) {

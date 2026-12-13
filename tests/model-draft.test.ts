@@ -97,7 +97,7 @@ describe('manual model parameter drafts', () => {
   });
 
   it('keeps Gemini input and combined context as different limits', () => {
-    const provider = { kind: 'openai-compatible' as const, presetId: 'custom' as const, baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' };
+    const provider = { kind: 'openai-compatible' as const, presetId: 'gemini' as const, baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' };
     const draft = { ...freshModelDraft('google', 'chat-completions'), upstreamId: 'gemini-3.8-flash' };
     const result = autoFillModelDraft(draft, lookupModelMetadata(draft.upstreamId, provider, draft.wireApi), untouched());
     expect(result).toMatchObject({ contextWindow: 1_114_112, maxInputTokens: 1_048_576, maxOutputTokens: 65_536, thinking: true });
@@ -111,11 +111,13 @@ describe('manual model parameter drafts', () => {
     expect(result).toMatchObject({ thinking: true, reasoningEfforts: ['low', 'medium', 'high'], reasoningEffortFormat: 'chat-completions' });
   });
 
-  it('fills only subscription thinking defaults without importing public limits or image capabilities', () => {
-    const provider = { kind: 'copilot' as const, presetId: 'copilot-subscription' as const, baseUrl: '' };
-    const draft = { ...freshModelDraft('account', 'chat-completions'), upstreamId: 'gemini-3.8-flash' };
-    const result = autoFillModelDraft(draft, lookupModelMetadata(draft.upstreamId, provider, draft.wireApi), untouched(), lookupModelReasoningDefaults(draft.upstreamId, provider, draft.wireApi));
-    expect(result).toMatchObject({ contextWindow: 0, maxInputTokens: 0, maxOutputTokens: 0, tools: false, vision: false, thinking: true, reasoningEfforts: ['low', 'medium', 'high'], reasoningEffortFormat: 'chat-completions' });
+  it('fills GPT-6.3 Astra from the OpenAI API preset and leaves user-selected fields intact', () => {
+    const provider = { kind: 'openai-compatible' as const, presetId: 'openai' as const, baseUrl: 'https://api.openai.com/v1' };
+    const draft = { ...freshModelDraft('openai', 'responses'), upstreamId: 'gpt-6.3-astra', maxOutputTokens: 8_192 };
+    const metadata = lookupModelMetadata(draft.upstreamId, provider, draft.wireApi);
+    const result = autoFillModelDraft(draft, metadata, new Set(['maxOutputTokens']));
+    expect(result).toMatchObject({ contextWindow: 1_050_000, maxInputTokens: 922_000, maxOutputTokens: 8_192, tools: true, vision: true,
+      thinking: true, reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultReasoningEffort: 'medium', reasoningEffortFormat: 'responses' });
   });
 
   it('does nothing on explicit apply if no verified model parameters exist', () => {
@@ -142,9 +144,9 @@ describe('manual model parameter drafts', () => {
     expect(withReasoningWireApi(freshModelDraft(), 'messages').reasoningEffortFormat).toBeUndefined();
   });
 
-  it('explicit subscription thinking apply leaves all saved directory capabilities unchanged', () => {
-    const provider = { kind: 'copilot' as const, presetId: 'copilot-subscription' as const, baseUrl: '' };
-    const draft = { ...freshModelDraft('account', 'chat-completions'), id: 'existing', upstreamId: 'gemini-3.8-flash', contextWindow: 200_000, maxInputTokens: 120_000, maxOutputTokens: 8_000, vision: false, tools: true };
+  it('applying only reasoning defaults leaves other saved capabilities unchanged', () => {
+    const provider = { kind: 'openai-compatible' as const, presetId: 'custom' as const, baseUrl: 'https://custom.example.test/v1' };
+    const draft = { ...freshModelDraft('custom', 'chat-completions'), id: 'existing', upstreamId: 'gemini-3.8-flash', contextWindow: 200_000, maxInputTokens: 120_000, maxOutputTokens: 8_000, vision: false, tools: true };
     const result = applyOfficialModelParameters(draft, undefined, lookupModelReasoningDefaults(draft.upstreamId, provider, draft.wireApi));
     expect(result).toMatchObject({ contextWindow: 200_000, maxInputTokens: 120_000, maxOutputTokens: 8_000, vision: false, tools: true, thinking: true, reasoningEfforts: ['low', 'medium', 'high'], reasoningEffortFormat: 'chat-completions' });
   });

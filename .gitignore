@@ -41,10 +41,7 @@ Desktop.ini
 *.swp
 *.swo
 
-# Network engine build cache
+# Python tools and cached downloads left by pre-0.5 builds
 __pycache__/
 *.pyc
-resources/flowbridge/vendor/
-resources/flowbridge/build/
-resources/flowbridge/dist/
-resources/flowbridge/python/
+resources/flowbridge/

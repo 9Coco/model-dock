@@ -17,7 +17,7 @@ async function setup() {
   return { dir, store, provider };
 }
 function snapshot(store: Store, providerId: string) {
-  return { providers: store.listProviders(), secret: store.getSecret(providerId), models: store.listModels(), bindings: store.listBindings(), logs: store.logs(), key: store.gatewayKey(), managed: store.getManagedState('durability', null) };
+  return { providers: store.listProviders(), secret: store.getSecret(providerId), models: store.listModels(), bindings: store.listBindings(), managed: store.getManagedState('durability', null) };
 }
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -53,7 +53,7 @@ describe('durable store replacement', () => {
     expect(snapshot(reopened, provider.id)).toEqual(before);
     expect(reopened.getManagedState('recoverability', null)).toBe(true);
   });
-  it.each(['provider', 'secret', 'managed', 'model', 'binding', 'log', 'gateway-key'] as const)('restores memory and disk after a failed %s write, then remains writable', async kind => {
+  it.each(['provider', 'secret', 'managed', 'model', 'binding'] as const)('restores memory and disk after a failed %s write, then remains writable', async kind => {
     const { dir, store, provider } = await setup(), filename = join(dir, 'modeldock.sqlite');
     const before = snapshot(store, provider.id), disk = readFileSync(filename);
     vi.mocked(renameSync).mockImplementationOnce(() => { throw Object.assign(new Error('Synthetic disk failure'), { code: 'ENOSPC' }); });
@@ -63,8 +63,6 @@ describe('durable store replacement', () => {
       managed: () => store.setManagedState('durability', { changed: true }),
       model: () => store.saveModel({ providerId: provider.id, alias: 'fixture-model', upstreamId: 'fixture-model', displayName: 'Fixture', wireApi: 'chat-completions', contextWindow: 1000, tools: false, vision: false, enabled: true }),
       binding: () => store.saveBinding({ ...store.listBindings()[0], note: 'Uncommitted note' }),
-      log: () => store.addLog({ alias: 'fixture', providerName: 'Fixture', endpoint: '/v1/responses', status: 200, durationMs: 1 }),
-      'gateway-key': () => store.rotateGatewayKey(),
     };
     expect(operations[kind]).toThrow('Synthetic disk failure');
     expect(snapshot(store, provider.id)).toEqual(before); expect(readFileSync(filename)).toEqual(disk);

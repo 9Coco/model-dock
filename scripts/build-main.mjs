@@ -1,4 +1,5 @@
 import { build } from 'esbuild';
+import { verifyByokInputs } from './byok-release.mjs';
 import { cpSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,14 +10,14 @@ if (args.length > 1 || args.length && !['--smoke', '--development'].includes(arg
 const mode = args[0] === '--smoke' ? 'smoke' : args[0] === '--development' ? 'development' : 'production';
 const runtimeRoot = mode === 'production' ? root : join(root, 'work', `${mode === 'smoke' ? 'smoke' : 'dev'}-runtime`);
 const entry = mode === 'smoke' ? 'main-smoke' : mode === 'development' ? 'main-dev' : 'main';
-if (mode === 'production') for (const name of ['main-smoke.cjs', 'main-smoke.cjs.map', 'main-dev.cjs', 'main-dev.cjs.map', 'main.cjs.map', 'preload.cjs.map', 'dsh-profile-worker.cjs.map', 'central-pi-extension.mjs']) {
+if (mode === 'production') for (const name of ['main-smoke.cjs', 'main-smoke.cjs.map', 'main-dev.cjs', 'main-dev.cjs.map', 'main.cjs.map', 'preload.cjs.map', 'network-mini-preload.cjs', 'network-mini-preload.cjs.map', 'dsh-profile-worker.cjs', 'dsh-profile-worker.cjs.map', 'central-pi-extension.mjs']) {
   const filename = join(root, 'dist-electron', name); if (existsSync(filename)) unlinkSync(filename);
 }
-await build({ absWorkingDir: root, entryPoints: { [entry]: 'src/main/main.ts', preload: 'src/main/preload.ts', 'network-mini-preload': 'src/main/network-mini-preload.ts', 'dsh-profile-worker': 'src/main/dsh-profile-worker.ts' }, bundle: true,
+const result = await build({ absWorkingDir: root, metafile: true, entryPoints: { [entry]: 'src/main/main.ts', preload: 'src/main/preload.ts' }, bundle: true,
   platform: 'node', format: 'cjs', target: 'node24', outdir: join(runtimeRoot, 'dist-electron'), outExtension: { '.js': '.cjs' },
   packages: 'external', external: ['electron', 'sql.js'], define: { 'import.meta.url': '__filename', '__MODELDOCK_RUNTIME_MODE__': JSON.stringify(mode), '__MODELDOCK_SMOKE_BUILD__': JSON.stringify(mode === 'smoke') },
   treeShaking: true, minifySyntax: true, sourcemap: mode !== 'production' });
-// All managed inference adapters run in the existing main-process gateway.
+if (mode === 'production') verifyByokInputs(result.metafile.outputs);
 writeFileSync(join(runtimeRoot, 'dist-electron/runtime-build.json'), JSON.stringify({ version: 1, mode, entry: `${entry}.cjs`,
   sha256: createHash('sha256').update(readFileSync(join(runtimeRoot, 'dist-electron', `${entry}.cjs`))).digest('hex') }, null, 2));
 if (mode !== 'production') {

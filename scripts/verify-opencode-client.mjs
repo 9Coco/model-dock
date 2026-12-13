@@ -1,27 +1,27 @@
 import { build } from 'esbuild';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import assert from 'node:assert/strict';
 
 // Explicitly selected official client, isolated XDG profile, synthetic key and
 // mock inference only. Never run a real user service or alter its server URL.
-const executable = process.argv[2];
-if (!executable) throw new Error('Usage: node scripts/verify-opencode-client.mjs <official-opencode-cli>');
+const executable = process.argv[2], tool = process.argv[3] ?? 'opencode-desktop';
+if (!executable || !['opencode', 'opencode-desktop'].includes(tool)) throw new Error('Usage: node scripts/verify-opencode-client.mjs <official-opencode-cli> [opencode|opencode-desktop]');
 const output = resolve('work/opencode-native-client'); mkdirSync(output, { recursive: true });
 const profile = mkdtempSync(join(output, 'profile-'));
-const bundle = join(output, 'adapters.cjs');
+const bundle = join(profile, 'adapters.cjs');
 await build({ entryPoints: ['src/main/adapters.ts'], outfile: bundle, bundle: true, platform: 'node', format: 'cjs', packages: 'external' });
-const { buildConfig } = createRequire(import.meta.url)(bundle);
+const { buildConfig, applyConfig } = createRequire(import.meta.url)(bundle);
 const calls = [];
 const server = createServer((request, response) => {
   let body = ''; request.setEncoding('utf8'); request.on('data', part => { body += part; });
   request.on('end', () => {
     const source = request.url?.split('/')[1];
     if (request.method !== 'POST' || !['a', 'b'].includes(source) || request.headers.authorization !== `Bearer synthetic-client-key-${source}`) { response.writeHead(401); response.end(); return; }
-    const value = JSON.parse(body); calls.push({ path: request.url, model: value.model, streaming: value.stream });
+    const value = JSON.parse(body); calls.push({ path: request.url, model: value.model, streaming: value.stream, effort: value.reasoning?.effort ?? value.reasoning_effort });
     response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
     const send = (value, event) => response.write(`${event ? `event: ${event}\n` : ''}data: ${JSON.stringify(value)}\n\n`);
     if (request.url.endsWith('/v1/chat/completions')) {
@@ -45,19 +45,27 @@ const server = createServer((request, response) => {
 });
 await new Promise(done => server.listen(0, '127.0.0.1', done));
 const providers = ['a', 'b'].map(id => ({ id, kind: 'openai-compatible', name: `Fixture ${id}`, enabled: true, hasSecret: true, authStatus: 'ready', baseUrl: `http://127.0.0.1:${server.address().port}/${id}/v1` }));
-const models = ['chat-completions', 'responses'].map((wireApi, index) => ({ id: `m${index}`, providerId: providers[index].id, upstreamId: 'shared-fixture-model', alias: `fixture-local-${index}`, displayName: `Fixture ${wireApi}`, wireApi, contextWindow: 32000, tools: true, vision: false, enabled: true }));
-const store = { listBindings: () => [{ id: 'opencode-desktop', name: 'Fixture', enabled: true, mode: 'direct', providerIds: providers.map(p => p.id), modelIds: models.map(m => m.id), defaultModelId: models[0].id }], listModels: () => models, listProviders: () => providers, getProvider: id => providers.find(p => p.id === id), getSecret: id => ({ apiKey: `synthetic-client-key-${id}` }), gatewayKey: () => 'synthetic-local-key' };
-const env = { ...process.env, OPENCODE_DISABLE_AUTOUPDATE: 'true', OPENCODE_CONFIG_CONTENT: '', OPENCODE_CONFIG: '', OPENCODE_CONFIG_DIR: '', OPENCODE_DB: join(profile, 'fixture.db') };
+const models = ['chat-completions', 'responses'].map((wireApi, index) => ({ id: `m${index}`, providerId: providers[index].id, upstreamId: 'shared-fixture-model', alias: `fixture-local-${index}`, displayName: `Fixture ${wireApi}`, wireApi, contextWindow: 32000, tools: true, vision: false, enabled: true, reasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'low' }));
+const store = { listBindings: () => [{ id: tool, name: 'Fixture', enabled: true, mode: 'direct', providerIds: providers.map(p => p.id), modelIds: models.map(m => m.id), defaultModelId: models[0].id }], listModels: () => models, listProviders: () => providers, getProvider: id => providers.find(p => p.id === id), getSecret: id => ({ apiKey: `synthetic-client-key-${id}` }) };
+const env = { HOME: profile, USERPROFILE: profile, OPENCODE_DISABLE_MODELS_FETCH: 'true', OPENCODE_DISABLE_AUTOUPDATE: 'true', OPENCODE_CONFIG_CONTENT: '', OPENCODE_CONFIG: '', OPENCODE_CONFIG_DIR: '', OPENCODE_DB: join(profile, 'fixture.db') };
+for (const [key, value] of Object.entries(process.env)) {
+  if (/^(path|pathext|systemroot|comspec|windir|temp|tmp|lang|lc_all|shell|programfiles|programfiles\(x86\))$/i.test(key)) env[key] = value;
+}
+env.LOCALAPPDATA = join(profile, 'Local'); env.APPDATA = join(profile, 'Roaming');
 for (const key of ['CONFIG', 'DATA', 'CACHE', 'STATE']) { env[`XDG_${key}_HOME`] = join(profile, key.toLowerCase()); mkdirSync(env[`XDG_${key}_HOME`], { recursive: true }); }
 const configDir = join(env.XDG_CONFIG_HOME, 'opencode'); mkdirSync(configDir, { recursive: true });
-const config = JSON.parse(buildConfig(store, 'opencode-desktop', 18181, true, profile).content);
+const config = JSON.parse(buildConfig(store, tool, true, profile).content);
 assert.deepEqual(config.enabled_providers, ['modeldock-a', 'modeldock-b']);
-writeFileSync(join(configDir, 'opencode.json'), JSON.stringify(config, null, 2));
+const filename = applyConfig(store, tool, profile, join(profile, 'backups'), profile, { configHome: env.XDG_CONFIG_HOME });
+assert.equal(filename, join(configDir, 'opencode.json'));
+const applied = JSON.parse(readFileSync(filename, 'utf8'));
+assert.deepEqual(applied.providers, config.providers);
+assert.equal(applied.model, config.model);
 const results = [];
 try {
   for (const model of models) {
     const result = await new Promise((done, reject) => {
-      const child = spawn(executable, ['run', '--standalone', '--format', 'json', '--model', `modeldock-${model.providerId}/${model.upstreamId}`, 'Reply exactly OPENCODE_DESKTOP_OK'], { cwd: profile, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(executable, ['run', '--standalone', '--format', 'json', '--model', `modeldock-${model.providerId}/${model.upstreamId}#high`, 'Reply exactly OPENCODE_DESKTOP_OK'], { cwd: profile, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       let stdout = '', stderr = ''; const timer = setTimeout(() => {
         writeFileSync(join(profile, `${model.id}-output.txt`), stdout + stderr);
         child.kill(); reject(new Error(`Native client fixture timed out; inspect ${profile}`));
@@ -69,9 +77,9 @@ try {
     writeFileSync(join(profile, `${model.id}-output.txt`), result.stdout + result.stderr);
     assert.equal(result.code, 0, `Native client failed; inspect ${profile}`);
     assert.ok(result.stdout.includes('OPENCODE_DESKTOP_OK'), `No native text output; inspect ${profile}`);
-    assert.ok(calls.some(call => call.path === `/${model.providerId}/v1/${model.wireApi === 'responses' ? 'responses' : 'chat/completions'}` && call.model === model.upstreamId));
+    assert.ok(calls.some(call => call.path === `/${model.providerId}/v1/${model.wireApi === 'responses' ? 'responses' : 'chat/completions'}` && call.model === model.upstreamId && call.effort === 'high'), JSON.stringify(calls));
     results.push({ provider: model.providerId, protocol: model.wireApi, textReceived: true, realUpstreamId: true, independentAuthentication: true });
   }
-  const result = { ok: true, executable, profile, simultaneousProviders: config.enabled_providers, results, calls, realUserConfigurationChanged: false, liveProviderInferenceTested: false };
-  writeFileSync(join(output, 'result.json'), JSON.stringify(result, null, 2)); console.log(JSON.stringify(result));
+  const result = { ok: true, executable, tool, profile, simultaneousProviders: config.enabled_providers, results, calls, realUserConfigurationChanged: false, liveProviderInferenceTested: false };
+  writeFileSync(join(profile, 'result.json'), JSON.stringify(result, null, 2)); console.log(JSON.stringify(result));
 } finally { await new Promise(done => server.close(done)); }

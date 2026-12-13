@@ -1,3 +1,5 @@
+import { nativeClaudeBaseUrl } from '../shared/claude';
+import { anthropicBaseUrl } from './anthropic-endpoint';
 import { openAiBaseUrl } from '../shared/openai-endpoint';
 import { replacePrivateFile } from './private-file';
 import { recoverConfigJournal, transactConfigFiles } from './config-journal';
@@ -16,7 +18,6 @@ export interface CopilotCliConfigStore {
   listProviders?(): Provider[];
   getProvider?(id: string): Provider | undefined;
   getSecret?(id: string): ProviderSecret | undefined;
-  gatewayKey(): string;
   getManagedState?<T>(key: string, fallback: T): T;
   setManagedState?(key: string, value: unknown): void;
   createManagedBackup?(kind: string, value: unknown): string;
@@ -29,7 +30,6 @@ export interface CopilotCliHistoryStore {
 export interface CopilotCliConfigOptions {
   copilotHome?: string;
   providersConfig?: string;
-  port?: number;
   /** Main-process test seams; never accepted from renderer IPC. */
   beforeCommit?: () => void;
   afterFileCommit?: (index: number, path: string) => void;
@@ -53,7 +53,7 @@ const providerNames = ['modeldock-chat', 'modeldock-responses'] as const;
 const maximumFileSize = 2 * 1024 * 1024;
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-const owns = (value: unknown): boolean => typeof value === 'string' && ((providerNames as readonly string[]).includes(value) || /^modeldock-[a-f0-9]{24}-(chat|responses)$/.test(value));
+const owns = (value: unknown): boolean => typeof value === 'string' && ((providerNames as readonly string[]).includes(value) || /^modeldock-[a-f0-9]{24}-(chat|responses|messages)$/.test(value));
 const valueAt = (record: Record<string, unknown>, key: string): Value => Object.hasOwn(record, key) ? { present: true, value: record[key] } : { present: false };
 
 function configuredPath(value: string | undefined, label: string): string | undefined {
@@ -79,48 +79,52 @@ export function copilotCliHistoryKey(providersPath: string): string {
 function assertId(value: string): void {
   if (!value.trim() || value.length > 512 || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Copilot CLI 模型标识无效。');
 }
-function selection(store: CopilotCliConfigStore, revealKey: boolean, port: number): Selection | null {
+function selection(store: CopilotCliConfigStore, revealKey: boolean): Selection | null {
   const binding = store.listBindings().find(item => String(item.id) === 'copilot-cli');
   if (!binding) throw new Error('找不到 Copilot CLI 的配置。');
   if (!binding.enabled) return null;
   const allModels = store.listModels();
   const providerIds = [...new Set(binding.providerIds ?? allModels.filter(model => binding.modelIds.includes(model.id)).map(model => model.providerId))];
   const providers = store.listProviders?.() ?? providerIds.flatMap(id => { const provider = store.getProvider?.(id); return provider ? [provider] : []; });
-  const models = resolveBindingModels(binding, allModels, providers).filter(model => model.wireApi === 'responses' || model.wireApi === 'chat-completions');
+  const models = resolveBindingModels(binding, allModels, providers);
   if (!models.length) return null;
-  const aggregate = binding.mode === 'aggregate';
   if (models.some(model => { const provider = providers.find(source => source.id === model.providerId); return !provider?.enabled || !provider.hasSecret || provider.authStatus !== 'ready'; })) throw new Error('Copilot CLI 所选来源的凭据尚未就绪。');
   const source = (model: Model) => providers.find(provider => provider.id === model.providerId)!;
-  const local = (model: Model) => aggregate || source(model).kind !== 'openai-compatible' || !!source(model).nativeAdapter;
-  if (models.some(local) && (!Number.isSafeInteger(port) || port < 1 || port > 65535)) throw new Error('Copilot CLI 本机入口端口无效。');
   const chosen = models.find(model => model.id === binding.defaultModelId) ?? models[0];
-  const name = (model: Model) => aggregate ? (model.wireApi === 'responses' ? providerNames[1] : providerNames[0])
-    : `modeldock-${createHash('sha256').update(model.providerId).digest('hex').slice(0, 24)}-${model.wireApi === 'responses' ? 'responses' : 'chat'}`;
-  const id = (model: Model) => local(model) ? model.alias : model.upstreamId;
+  const name = (model: Model) => `modeldock-${createHash('sha256').update(model.providerId).digest('hex').slice(0, 24)}-${model.wireApi === 'chat-completions' ? 'chat' : model.wireApi}`;
   const connections = models.filter((model, index) => models.findIndex(other => name(other) === name(model)) === index).map(model => {
-    const key = revealKey ? local(model) ? store.gatewayKey() : store.getSecret?.(model.providerId)?.apiKey : local(model) ? '__MODELDOCK_LOCAL_KEY__' : '__PROVIDER_API_KEY__';
+    const provider = source(model);
+    const key = revealKey ? store.getSecret?.(model.providerId)?.apiKey : '__PROVIDER_API_KEY__';
     if (!key || /[\x00-\x1f\x7f]/.test(key)) throw new Error('Copilot CLI 所选来源缺少有效的 API Key。');
-    const baseUrl = local(model) ? `http://127.0.0.1:${port}/tool/copilot-cli/v1` : openAiBaseUrl(source(model).baseUrl);
-    return { name: name(model), type: 'openai', baseUrl, wireApi: model.wireApi === 'responses' ? 'responses' : 'completions', apiKey: key };
+    if (model.wireApi === 'messages') {
+      const base = (nativeClaudeBaseUrl(provider) ?? provider.baseUrl).replace(/\/v1\/messages\/?$/, '');
+      return { name: name(model), type: 'anthropic', baseUrl: anthropicBaseUrl(base),
+        ...(provider.messagesAuth === 'api-key' ? { apiKey: key } : { bearerToken: key }) };
+    }
+    return { name: name(model), type: 'openai', baseUrl: openAiBaseUrl(provider.baseUrl),
+      wireApi: model.wireApi === 'responses' ? 'responses' : 'completions', apiKey: key };
   });
   const configuredModels = models.map(model => {
-    assertId(id(model)); assertId(model.upstreamId);
+    assertId(model.upstreamId);
     if (model.contextWindow === 1) throw new Error('Copilot CLI 上下文预算至少需要 2 个 token 才能同时分配输入和输出，请修正模型参数。');
     const context = model.contextWindow > 0 ? Math.min(model.contextWindow, 0xffffffff) : 32768;
     const requestedOutput = model.maxOutputTokens && model.maxOutputTokens > 0 ? model.maxOutputTokens : model.contextWindow > 0 ? Math.max(1, Math.min(16384, Math.floor(context / 4))) : 4096;
     const output = Math.max(1, Math.min(requestedOutput, Math.max(1, context - 1)));
     const input = model.maxInputTokens && model.maxInputTokens > 0 ? Math.min(model.maxInputTokens, Math.max(0, context - output)) : Math.max(0, context - output);
-    return { id: id(model), provider: name(model), wireModel: id(model), modelId: model.upstreamId, name: model.displayName || id(model),
+    return { id: model.upstreamId, provider: name(model), wireModel: model.upstreamId, modelId: model.upstreamId, name: model.displayName || model.upstreamId,
       maxPromptTokens: input, maxContextWindowTokens: context, maxOutputTokens: output,
-      capabilities: { supports: { vision: model.vision, toolCalls: model.tools, streaming: true, ...(model.reasoningEfforts?.length ? { reasoning_effort: model.reasoningEfforts } : {}) } } };
+      capabilities: { supports: { vision: model.vision, toolCalls: model.tools, streaming: true,
+        ...(model.thinking !== undefined ? { thinking: model.thinking } : {}),
+        ...(model.wireApi === 'messages' && model.adaptiveThinking !== undefined ? { adaptive_thinking: model.adaptiveThinking ? 'optional' : 'unsupported' } : {}),
+        ...(model.reasoningEfforts?.length ? { reasoning_effort: model.reasoningEfforts } : {}) } } };
   }).filter((model, index, all) => all.findIndex(other => other.provider === model.provider && other.id === model.id) === index);
-  return { providers: connections, models: configuredModels, model: `${name(chosen)}/${id(chosen)}`, unknownBudget: models.some(model => !model.contextWindow) };
+  return { providers: connections, models: configuredModels, model: `${name(chosen)}/${chosen.upstreamId}`, unknownBudget: models.some(model => !model.contextWindow) };
 }
-export function buildCopilotCliConfig(store: CopilotCliConfigStore, revealKey = false, port = 18181, homeDirectory = homedir(), options: CopilotCliConfigOptions = {}): ConfigPreview {
-  const selected = selection(store, revealKey, port), targets = copilotCliConfigTargets(homeDirectory, options);
+export function buildCopilotCliConfig(store: CopilotCliConfigStore, revealKey = false, homeDirectory = homedir(), options: CopilotCliConfigOptions = {}): ConfigPreview {
+  const selected = selection(store, revealKey), targets = copilotCliConfigTargets(homeDirectory, options);
   return { filename: 'modeldock-copilot-cli.json', canApply: true,
     content: selected ? json({ providers: selected.providers, models: selected.models, settings: { model: selected.model } }) : '',
-    instructions: selected ? `合并 ${targets.providersPath} 中的 ModelDock 专用来源和模型，并只更新 ${targets.settingsPath} 的 model；保留其他来源、模型、设置注释、账号、权限、MCP、Skills 与会话。按供应商和协议分别注册连接，各 API 使用独立地址与 Key；聚合模式使用 modeldock-chat / modeldock-responses，不改变上游模型协议。预览隐藏密钥，导出或应用才包含 API Key；订阅令牌留在 ModelDock。重启 Copilot CLI 后用 /model 选择，或执行 copilot --model ${selected.model}。命令行和项目设置可能覆盖默认模型。这是独立 CLI 配置，不会同步 Copilot app 或 VS Code。${selected.unknownBudget ? '上下文未知模型使用 32K（32768）上下文 / 4K（4096）输出的客户端预算，不代表上游模型规格。' : ''}配置写入不代表真实模型推理已通过。`
+    instructions: selected ? `合并 ${targets.providersPath} 中的 ModelDock 专用来源和模型，并只更新 ${targets.settingsPath} 的 model；保留其他来源、模型、设置注释、账号、权限、MCP、Skills 与会话。按供应商和协议分别注册连接，各 API 使用独立地址与 Key，保持 Responses、Chat Completions 和 Messages 原生协议。预览隐藏密钥，导出或应用才包含 API Key。重启 Copilot CLI 后用 /model 选择，或执行 copilot --model ${selected.model}。命令行和项目设置可能覆盖默认模型。这是独立 CLI 配置，不会同步 Copilot app 或 VS Code。${selected.unknownBudget ? '上下文未知模型使用 32K（32768）上下文 / 4K（4096）输出的客户端预算，不代表上游模型规格。' : ''}配置写入不代表真实模型推理已通过。`
       : '移除仍属于 ModelDock 的 Copilot CLI 来源和模型，恢复此前默认选择；保留其他来源、账号、权限、MCP、Skills、会话及设置。没有管理记录时不修改文件。' };
 }
 
@@ -230,7 +234,7 @@ function restore(store: HistoryStore, homeDirectory: string, options: CopilotCli
   return transact(store, [{ path: providersPath, content: original }, { path: settingsPath, content: settings }], [{ path: providersPath, content: providersContent }, { path: settingsPath, content: settingsOutput }], before, null, options);
 }
 export function applyCopilotCliConfig(store: CopilotCliConfigStore, _backups: string, homeDirectory = homedir(), options: CopilotCliConfigOptions = {}): string {
-  const state = historyStore(store), selected = selection(store, true, options.port ?? 18181);
+  const state = historyStore(store), selected = selection(store, true);
   if (!selected) return restore(state, homeDirectory, options);
   const { providersPath, settingsPath } = copilotCliConfigTargets(homeDirectory, options);
   const before = history(state, providersPath, settingsPath);

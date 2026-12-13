@@ -48,7 +48,6 @@ describe('API provider identity and repeat-save protection', () => {
     expect(providerIdentity(first)).not.toBe(providerIdentity({ ...first, name: 'Other account' }));
     expect(providerIdentity(first)).not.toBe(providerIdentity({ ...first, baseUrl: 'https://example.test' }));
     expect(providerIdentity(first)).not.toBe(providerIdentity({ ...first, baseUrl: 'https://example.test/V1' }));
-    expect(providerIdentity(first)).not.toBe(providerIdentity({ ...first, kind: 'grok' }));
   });
 
   it('fills the existing empty DeepSeek template instead of adding another supplier', async () => {
@@ -66,7 +65,7 @@ describe('API provider identity and repeat-save protection', () => {
     const { store } = await setup();
     const original = source(store);
     const selected = model(store, original.id, 'kept-alias');
-    store.saveBinding({ ...store.listBindings()[0], providerIds: [original.id], modelIds: [selected.id], defaultModelId: selected.id, enabled: true });
+    store.saveBinding({ ...store.listBindings().find(item => item.id === 'opencode')!, providerIds: [original.id], modelIds: [selected.id], defaultModelId: selected.id, enabled: true });
     const beforeBindings = store.listBindings(), beforeModels = store.listModels(), providerCount = store.listProviders().length;
     const result = store.saveProvider({ name: ' FIXTURE ACCOUNT ', kind: 'openai-compatible', presetId: 'deepseek', baseUrl: 'https://API.fixture.test:443/v1/', enabled: false, apiKey: '"Authorization: Bearer synthetic-key"', note: 'must not overwrite' });
     expect(result).toEqual(original);
@@ -127,52 +126,6 @@ describe('API provider identity and repeat-save protection', () => {
 });
 
 describe('explicit legacy duplicate preview and safe merge', () => {
-  it.each(['retained', 'removed'] as const)('refuses mixed local-interface membership when the %s supplier is excluded', async excludedSide => {
-    const { store } = await setup(); const first = source(store), second = duplicate(store, first, 'second', 'synthetic-key');
-    model(store, first.id, 'first'); model(store, second.id, 'second'); model(store, second.id, 'third');
-    const [initial] = store.listProviderDuplicates();
-    expect(initial.targetProviderId).toBe(second.id);
-    store.setGatewayProviderEnabled(excludedSide === 'retained' ? second.id : first.id, false);
-    const before = { providers: store.listProviders(), models: store.listModels(), bindings: store.listBindings(), exposure: store.gatewayExposure() };
-    const [group] = store.listProviderDuplicates();
-    expect(group.canMerge).toBe(false);
-    expect(group.message).toContain('本地聚合接口中的加入状态不同');
-    expect(() => store.mergeProviderDuplicates(group.providerIds, group.fingerprint)).toThrow('本地聚合接口中的加入状态不同');
-    expect({ providers: store.listProviders(), models: store.listModels(), bindings: store.listBindings(), exposure: store.gatewayExposure() }).toEqual(before);
-  });
-
-  it.each(['provider', 'model'] as const)('invalidates a merge preview after %s local-interface membership changes', async changed => {
-    const { store } = await setup(); const first = source(store), second = duplicate(store, first, 'second', 'synthetic-key');
-    const selected = model(store, first.id, 'first'); model(store, second.id, 'second');
-    const [group] = store.listProviderDuplicates();
-    if (changed === 'provider') {
-      // Keep both supplier memberships equal so this specifically verifies the
-      // preview fingerprint rather than only the mixed-membership guard.
-      store.setGatewayProviderEnabled(first.id, false); store.setGatewayProviderEnabled(second.id, false);
-    } else store.setGatewayModelEnabled(selected.id, false);
-    expect(store.listProviderDuplicates()[0].canMerge).toBe(true);
-    expect(() => store.mergeProviderDuplicates(group.providerIds, group.fingerprint)).toThrow('配置已变化');
-    expect(store.getProvider(first.id)).toBeDefined(); expect(store.getProvider(second.id)).toBeDefined();
-  });
-
-  it.each([true, false])('preserves local publication and individual model exclusions when both supplier memberships match (included=%s)', async included => {
-    const { store } = await setup(); const first = source(store), second = duplicate(store, first, 'second', 'synthetic-key');
-    const excluded = model(store, first.id, 'excluded-alias'), retained = model(store, second.id, 'retained-alias');
-    // Both rows deliberately share an upstream ID; merging must retain their
-    // distinct local aliases, IDs and individual publication selections.
-    expect(excluded.upstreamId).toBe(retained.upstreamId);
-    store.setGatewayModelEnabled(excluded.id, false);
-    store.setGatewayProviderEnabled(first.id, included); store.setGatewayProviderEnabled(second.id, included);
-    const published = () => { const exposure = store.gatewayExposure(); return store.listModels().filter(value => !exposure.excludedProviderIds.includes(value.providerId) && !exposure.excludedModelIds.includes(value.id)).map(value => value.alias); };
-    const before = published();
-    const [group] = store.listProviderDuplicates(); expect(group.canMerge).toBe(true);
-    const result = store.mergeProviderDuplicates(group.providerIds, group.fingerprint);
-    expect(published()).toEqual(before);
-    expect(store.listModels()).toEqual(expect.arrayContaining([expect.objectContaining({ id: excluded.id, providerId: result.keptProviderId, alias: excluded.alias }), expect.objectContaining({ id: retained.id, providerId: result.keptProviderId, alias: retained.alias })]));
-    expect(store.gatewayExposure().excludedModelIds).toContain(excluded.id);
-    expect(store.gatewayExposure().excludedProviderIds.includes(result.keptProviderId)).toBe(!included);
-  });
-
   it('previews without deleting records and keeps the key-bearing account with the most models', async () => {
     const { store } = await setup(); const first = source(store);
     const second = duplicate(store, first, 'second', 'synthetic-key');
@@ -187,17 +140,16 @@ describe('explicit legacy duplicate preview and safe merge', () => {
     expect(JSON.stringify(group)).not.toContain('synthetic-key');
   });
 
-  it('moves every model intact, preserves tool scopes/defaults, and backs up original ciphertext and request logs', async () => {
+  it('moves every model intact, preserves tool scopes/defaults, and backs up original ciphertext', async () => {
     const { store } = await setup(); const first = source(store), second = duplicate(store, first, 'second', 'synthetic-key', { note: 'second note' });
     const a = model(store, first.id, 'a'), b = model(store, second.id, 'b'), c = model(store, second.id, 'c', { contextWindow: 128000, vision: true });
     const independent = source(store, 'Independent', 'independent-key'), d = model(store, independent.id, 'd');
     const bindings = store.listBindings();
     store.saveBinding({ ...bindings[0], enabled: true, mode: 'direct', providerIds: [first.id], modelIds: [], defaultModelId: a.id });
-    store.saveBinding({ ...bindings[1], mode: 'auto', enabled: true, providerIds: [first.id, second.id], modelIds: [], defaultModelId: c.id });
-    store.saveBinding({ ...bindings[2], mode: 'auto', enabled: true, providerIds: [first.id, independent.id], modelIds: [a.id, d.id], defaultModelId: d.id });
+    store.saveBinding({ ...bindings[1], mode: 'direct', enabled: true, providerIds: [first.id, second.id], modelIds: [], defaultModelId: c.id });
+    store.saveBinding({ ...bindings[2], mode: 'direct', enabled: true, providerIds: [first.id, independent.id], modelIds: [a.id, d.id], defaultModelId: d.id });
     store.saveBinding({ ...bindings[3], enabled: false, providerIds: [second.id], modelIds: [b.id], defaultModelId: b.id });
-    store.addLog({ alias: a.alias, providerName: first.name, endpoint: '/v1/responses', status: 200, durationMs: 10 });
-    const beforeProviders = store.listProviders(), beforeModels = store.listModels(), beforeBindings = store.listBindings(), beforeLogs = store.logs();
+    const beforeProviders = store.listProviders(), beforeModels = store.listModels(), beforeBindings = store.listBindings();
     const beforeScopes = beforeBindings.map(binding => resolveBindingModels(binding, beforeModels, beforeProviders).map(value => value.id).sort());
     const [group] = store.listProviderDuplicates(), result = store.mergeProviderDuplicates(group.providerIds, group.fingerprint);
     expect(result).toMatchObject({ keptProviderId: second.id, removedProviderIds: [first.id], movedModels: 1 });
@@ -206,7 +158,6 @@ describe('explicit legacy duplicate preview and safe merge', () => {
     expect(store.listBindings().map(binding => binding.defaultModelId)).toEqual(beforeBindings.map(binding => binding.defaultModelId));
     expect(store.listBindings().map(binding => binding.modelIds)).toEqual([[a.id], [], [a.id, d.id], [b.id], ...beforeBindings.slice(4).map(binding => binding.modelIds)]);
     expect(store.getProvider(second.id)?.note).toBe('second note\n\noriginal note');
-    expect(store.logs()).toEqual(beforeLogs);
     expect(store.getSecret(second.id)?.apiKey).toBe('synthetic-key');
     const SQL = await initSqlJs({ locateFile: file => join(process.cwd(), 'node_modules/sql.js/dist', file) });
     const backup = new SQL.Database(readFileSync(result.backupPath));
@@ -224,10 +175,10 @@ describe('explicit legacy duplicate preview and safe merge', () => {
   it('keeps a previously empty tool source disabled when the merge introduces models', async () => {
     const { store } = await setup(); const empty = source(store), populated = duplicate(store, empty, 'populated', 'synthetic-key');
     model(store, populated.id, 'other-model');
-    const binding = store.listBindings()[0];
-    store.saveBinding({ ...binding, enabled: true, mode: 'aggregate', providerIds: [empty.id], modelIds: [], defaultModelId: '' });
+    const binding = store.listBindings().find(item => item.id === 'opencode')!;
+    store.saveBinding({ ...binding, enabled: true, mode: 'direct', providerIds: [empty.id], modelIds: [], defaultModelId: '' });
     const [group] = store.listProviderDuplicates(); store.mergeProviderDuplicates(group.providerIds, group.fingerprint);
-    const after = store.listBindings()[0];
+    const after = store.listBindings().find(item => item.id === 'opencode')!;
     expect(after.enabled).toBe(false);
     expect(resolveBindingModels(after, store.listModels(), store.listProviders())).toEqual([]);
   });
@@ -236,25 +187,25 @@ describe('explicit legacy duplicate preview and safe merge', () => {
     const { store } = await setup(); const first = source(store), second = duplicate(store, first, 'second', 'synthetic-key');
     const a = model(store, first.id, 'a'), inactive = model(store, first.id, 'inactive', { enabled: false });
     const foreign = model(store, second.id, 'foreign');
-    store.saveBinding({ ...store.listBindings()[0], enabled: true, providerIds: [first.id], modelIds: [], defaultModelId: a.id });
+    store.saveBinding({ ...store.listBindings().find(item => item.id === 'opencode')!, enabled: true, providerIds: [first.id], modelIds: [], defaultModelId: a.id });
     const [group] = store.listProviderDuplicates(); store.mergeProviderDuplicates(group.providerIds, group.fingerprint);
-    const binding = store.listBindings()[0];
+    const binding = store.listBindings().find(item => item.id === 'opencode')!;
     expect(binding.modelIds).toEqual([a.id, inactive.id]);
     expect(resolveBindingModels(binding, store.listModels(), store.listProviders()).map(value => value.id)).toEqual([a.id]);
     store.saveModel({ ...store.listModels().find(value => value.id === inactive.id)!, enabled: true });
-    expect(resolveBindingModels(store.listBindings()[0], store.listModels(), store.listProviders()).map(value => value.id)).toEqual([a.id, inactive.id]);
-    expect(store.listBindings()[0].modelIds).not.toContain(foreign.id);
+    expect(resolveBindingModels(store.listBindings().find(item => item.id === 'opencode')!, store.listModels(), store.listProviders()).map(value => value.id)).toEqual([a.id, inactive.id]);
+    expect(store.listBindings().find(item => item.id === 'opencode')!.modelIds).not.toContain(foreign.id);
   });
 
   it('keeps a tool enabled when its original selected models are all disabled and its explicit merged filter remains safe', async () => {
     const { store } = await setup(); const first = source(store), second = duplicate(store, first, 'second', 'synthetic-key');
     const inactive = model(store, first.id, 'inactive', { enabled: false }); model(store, second.id, 'foreign');
-    store.saveBinding({ ...store.listBindings()[0], enabled: true, mode: 'aggregate', providerIds: [first.id], modelIds: [] });
+    store.saveBinding({ ...store.listBindings().find(item => item.id === 'opencode')!, enabled: true, mode: 'direct', providerIds: [first.id], modelIds: [] });
     const [group] = store.listProviderDuplicates(); store.mergeProviderDuplicates(group.providerIds, group.fingerprint);
-    expect(store.listBindings()[0]).toMatchObject({ enabled: true, modelIds: [inactive.id] });
-    expect(resolveBindingModels(store.listBindings()[0], store.listModels(), store.listProviders())).toEqual([]);
+    expect(store.listBindings().find(item => item.id === 'opencode')!).toMatchObject({ enabled: true, modelIds: [inactive.id] });
+    expect(resolveBindingModels(store.listBindings().find(item => item.id === 'opencode')!, store.listModels(), store.listProviders())).toEqual([]);
     store.saveModel({ ...store.listModels().find(value => value.id === inactive.id)!, enabled: true });
-    expect(resolveBindingModels(store.listBindings()[0], store.listModels(), store.listProviders()).map(value => value.id)).toEqual([inactive.id]);
+    expect(resolveBindingModels(store.listBindings().find(item => item.id === 'opencode')!, store.listModels(), store.listProviders()).map(value => value.id)).toEqual([inactive.id]);
   });
 
   it('merges empty credential templates without leaving a misleading credential-saved status', async () => {
@@ -269,7 +220,7 @@ describe('explicit legacy duplicate preview and safe merge', () => {
   it('rolls back model moves, references, notes and deletions together if a transaction fails', async () => {
     const { store } = await setup(); const first = source(store), second = duplicate(store, first, 'second', 'synthetic-key', { note: 'keep second' });
     const a = model(store, first.id, 'a'); model(store, second.id, 'b'); model(store, second.id, 'c');
-    store.saveBinding({ ...store.listBindings()[0], enabled: true, providerIds: [first.id], defaultModelId: a.id });
+    store.saveBinding({ ...store.listBindings().find(item => item.id === 'opencode')!, enabled: true, providerIds: [first.id], defaultModelId: a.id });
     const providers = store.listProviders(), models = store.listModels(), bindings = store.listBindings();
     db(store).run("CREATE TRIGGER fail_provider_merge BEFORE DELETE ON providers BEGIN SELECT RAISE(ABORT, 'synthetic rollback trigger'); END");
     const [group] = store.listProviderDuplicates();
@@ -281,10 +232,8 @@ describe('explicit legacy duplicate preview and safe merge', () => {
     expect(store.getSecret(second.id)?.apiKey).toBe('synthetic-key');
   });
 
-  it('does not merge subscription providers or separate named accounts', async () => {
+  it('does not merge separate named accounts', async () => {
     const { store } = await setup();
-    const subscription = store.saveProvider({ name: 'Grok', kind: 'grok', presetId: 'grok-build', baseUrl: 'https://cli-chat-proxy.grok.com/v1', enabled: true });
-    duplicate(store, subscription, 'another-grok');
     source(store, 'One'); source(store, 'Two');
     expect(store.listProviderDuplicates()).toEqual([]);
   });
@@ -306,7 +255,7 @@ describe('explicit legacy duplicate preview and safe merge', () => {
     const { store } = await setup(); const first = source(store), second = duplicate(store, first, 'second', 'synthetic-key');
     const a = model(store, first.id, 'a'); const [group] = store.listProviderDuplicates();
     if (change === 'model') store.saveModel({ ...a, displayName: 'Changed' });
-    if (change === 'binding') store.saveBinding({ ...store.listBindings()[0], mode: 'aggregate', providerIds: [second.id], enabled: true });
+    if (change === 'binding') store.saveBinding({ ...store.listBindings().find(item => item.id === 'opencode')!, mode: 'direct', providerIds: [second.id], enabled: true });
     if (change === 'secret') store.setSecret(second.id, { apiKey: 'changed-key' });
     if (change === 'added-member') duplicate(store, first, 'third', 'synthetic-key');
     if (change === 'other-provider') store.saveProvider({ ...store.getProvider('deepseek')!, enabled: false });

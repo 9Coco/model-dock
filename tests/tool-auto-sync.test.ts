@@ -31,10 +31,10 @@ describe('interaction-triggered tool config debounce', () => {
     expect(f.coordinator.pending()).toEqual([]); expect(f.states.at(-1)?.state).toBeUndefined();
   });
 
-  it('combines rapid source, mode, default-model, and aggregate-selection changes into the last selection', async () => {
+  it('combines rapid source, default-model and exact model filter changes into the last selection', async () => {
     const f = fixture(); f.coordinator.request('codex', binding('A')); await vi.advanceTimersByTimeAsync(100);
     f.coordinator.request('codex', binding('B')); await vi.advanceTimersByTimeAsync(100);
-    const latest: ToolBinding = { ...binding('C'), mode: 'aggregate', modelSelection: 'selected', modelIds: ['model-C', 'model-D'], defaultModelId: 'model-D' };
+    const latest: ToolBinding = { ...binding('C'), mode: 'direct', modelSelection: 'selected', modelIds: ['model-C', 'model-D'], defaultModelId: 'model-D' };
     f.coordinator.request('codex', latest); await vi.advanceTimersByTimeAsync(399);
     expect(f.options.apply).not.toHaveBeenCalled(); await vi.advanceTimersByTimeAsync(1);
     expect(f.writes.map(write => write.binding)).toEqual([latest]);
@@ -155,7 +155,7 @@ describe('interaction-triggered tool config debounce', () => {
     coordinator.request('codex', binding('A')); await vi.advanceTimersByTimeAsync(500);
     expect(f.options.apply).not.toHaveBeenCalled(); await coordinator.flush('codex');
     expect(f.options.apply).toHaveBeenCalledExactlyOnceWith('codex', binding('A'), false);
-    pendingActions.add('restore-tool-rider'); coordinator.request('codex', binding('B')); await vi.advanceTimersByTimeAsync(500);
+    pendingActions.add('restore-tool-junie'); coordinator.request('codex', binding('B')); await vi.advanceTimersByTimeAsync(500);
     const manual = coordinator.flush('codex'); await coordinator.cancel('codex'); await manual;
     await vi.advanceTimersByTimeAsync(500); expect(f.options.apply).toHaveBeenCalledTimes(1); expect(coordinator.pending()).toEqual([]);
   });
@@ -193,7 +193,7 @@ describe('tool sync operation availability', () => {
     expect(canStartToolSync('codex', true, new Set())).toBe(true);
     expect(canStartToolSync('codex', true, new Set(['preview-vscode', 'export-tool-opencode', 'tool-binding-claude-code', 'refresh']))).toBe(true);
   });
-  it.each(['delete', 'apply-tool-claude-code', 'restore-tool-opencode', 'undo-tool-vscode', 'apply-tool-rider', 'restore-tool-webstorm'])('waits for the global started operation %s', key => {
+  it.each(['delete', 'apply-tool-claude-code', 'restore-tool-opencode', 'undo-tool-vscode', 'apply-tool-copilot', 'restore-tool-copilot-cli'])('waits for the global started operation %s', key => {
     expect(canStartToolSync('codex', true, new Set([key]))).toBe(false);
     expect(canStartToolSync('codex', false, new Set([key]))).toBe(false);
   });

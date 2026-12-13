@@ -3,14 +3,13 @@ import { createServer, type Server } from 'node:http';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Model, ModelInput, Provider, ToolBinding } from '../src/shared/types';
+import type { Model, ModelInput, Provider } from '../src/shared/types';
 import { ModelCatalog, type CatalogStore } from '../src/main/catalog';
 import { Store } from '../src/main/store';
 import { applyConfig, buildConfig, buildCopilotDesktopPlan } from '../src/main/adapters';
-import { modelCatalogEndpoint, prepareUpstream } from '../src/main/oauth';
+import { prepareUpstream } from '../src/main/api-client';
 import { lookupModelMetadata } from '../src/shared/model-metadata';
 import { presetById } from '../src/shared/presets';
-import { version as appVersion } from '../package.json';
 
 const provider: Provider = { id: 'api', name: 'Example', kind: 'openai-compatible', presetId: 'custom', baseUrl: 'https://api.example.test/v1', enabled: true, hasSecret: true, authStatus: 'ready', note: '' };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
@@ -29,10 +28,7 @@ class MemoryStore implements CatalogStore {
 }
 function fixture(fetcher: typeof fetch = vi.fn(async () => json({ data: [{ id: 'real-model' }] })) as typeof fetch) {
   const store = new MemoryStore();
-  const prepareRequest = vi.fn(async (p: Provider, path: string, body: Record<string, unknown>) => p.kind === 'copilot'
-    // Catalog tests receive a synthetic native-account request; no account manager or real credential is accessed.
-    ? { url: new URL(path, p.baseUrl).toString(), headers: { Authorization: 'Bearer SYNTHETIC_ONLY' }, body }
-    : prepareUpstream(p, p.kind === 'openai-compatible' ? { apiKey: 'SYNTHETIC_ONLY' } : { accessToken: 'SYNTHETIC_ONLY' }, path, body));
+  const prepareRequest = vi.fn(async (p: Provider, path: string, body: Record<string, unknown>) => prepareUpstream(p, { apiKey: 'SYNTHETIC_ONLY' }, path, body));
   return { store, prepareRequest, catalog: new ModelCatalog(store, { prepareRequest }, { fetch: fetcher }) };
 }
 const servers: Server[] = [];
@@ -59,7 +55,7 @@ async function reopenAndSerializeVsCode(f: Awaited<ReturnType<typeof persistentC
   f.store.close();
   const reopened = await Store.create(f.dir, syntheticCodec); persistentStores.push(reopened);
   const saved = reopened.listModels().find(item => item.id === selected.id)!;
-  const output = JSON.parse(buildConfig(reopened, 'vscode', 18181, true).content)[0].models[0];
+  const output = JSON.parse(buildConfig(reopened, 'vscode', true).content)[0].models[0];
   return { saved, output };
 }
 
@@ -89,13 +85,9 @@ describe('real model catalog discovery and batch selection', () => {
 
     for (const tool of ['opencode', 'vscode', 'codex', 'copilot']) {
       const binding = store.listBindings().find(item => item.id === tool)!;
-      store.saveBinding({ ...binding, enabled: true, mode: 'aggregate', providerIds: [source.id],
+      store.saveBinding({ ...binding, enabled: true, mode: 'direct', providerIds: [source.id],
         modelIds: [legacy.id, added.id], defaultModelId: legacy.id });
     }
-    const before = JSON.parse(buildConfig(store, 'opencode', 18181).content).provider.modeldock.models;
-    expect(before[legacy.alias].limit).toMatchObject({ context: 32768, output: 4096 });
-    expect(before[legacy.alias]).not.toHaveProperty('variants');
-
     const preview = await catalog.previewParameters(source.id);
     const row = preview.rows.find(model => model.id === legacy.id)!;
     expect(row.missing).toContainEqual({ field: 'contextWindow', before: 0, after: 1050000, source: 'dictionary' });
@@ -103,25 +95,18 @@ describe('real model catalog discovery and batch selection', () => {
     expect(store.listModels().find(model => model.id === legacy.id)).toMatchObject({
       ...budgets, ...capabilities, id: legacy.id, alias: legacy.alias, displayName: legacy.displayName,
     });
-    const after = JSON.parse(buildConfig(store, 'opencode', 18181).content).provider.modeldock.models;
-    const variants = Object.fromEntries(capabilities.reasoningEfforts.map(level => [level, { reasoningEffort: level }]));
-    expect(after[legacy.alias]).toMatchObject({ limit: { context: 1050000, output: 128000 }, tool_call: true,
-      options: { reasoningEffort: capabilities.defaultReasoningEffort } });
-    expect(after[legacy.alias].variants).toEqual(variants);
-    expect(after[added.alias].variants).toEqual(variants);
-
-    const vscode = JSON.parse(buildConfig(store, 'vscode', 18181).content)[0].models;
-    expect(vscode.find((model: { id: string }) => model.id === legacy.alias)).toMatchObject({
-      maxInputTokens: budgets.maxInputTokens, maxOutputTokens: budgets.maxOutputTokens,
+    const vscode = JSON.parse(buildConfig(store, 'vscode').content)[0].models;
+    expect(vscode.find((model: { id: string }) => model.id === legacy.upstreamId)).toMatchObject({
+      contextWindow: budgets.contextWindow, maxOutputTokens: budgets.maxOutputTokens,
       supportsReasoningEffort: capabilities.reasoningEfforts, defaultReasoningEffort: capabilities.defaultReasoningEffort,
     });
-    const copilot = buildCopilotDesktopPlan(store, 18181).providers[0].models;
-    expect(copilot.find(model => model.modelId === legacy.alias)?.supportedReasoningEfforts).toEqual(capabilities.reasoningEfforts);
+    const copilot = buildCopilotDesktopPlan(store).providers[0].models;
+    expect(copilot.find(model => model.modelId === legacy.upstreamId)?.supportedReasoningEfforts).toEqual(capabilities.reasoningEfforts);
 
     const codexHome = join(dir, 'codex');
-    applyConfig(store, 'codex', 18181, dir, join(dir, 'backups'), dir, { codexHome });
+    applyConfig(store, 'codex', dir, join(dir, 'backups'), dir, { codexHome });
     const codex = JSON.parse(readFileSync(join(codexHome, 'modeldock-models.json'), 'utf8')).models;
-    const codexLegacy = codex.find((model: { slug: string }) => model.slug === legacy.alias);
+    const codexLegacy = codex.find((model: { slug: string }) => model.slug === legacy.upstreamId);
     expect(codexLegacy).toMatchObject({ context_window: budgets.contextWindow, default_reasoning_level: capabilities.defaultReasoningEffort });
     expect(codexLegacy.supported_reasoning_levels.map((level: { effort: string }) => level.effort)).toEqual(capabilities.reasoningEfforts);
   });
@@ -154,35 +139,6 @@ describe('real model catalog discovery and batch selection', () => {
     expect(Object.fromEntries(row.all.map(c => [c.field, c.after]))).toMatchObject({ contextWindow: 300000, maxInputTokens: 300000, maxOutputTokens: 16400, vision: true, adaptiveThinking: true, reasoningEfforts: ['low', 'max'], reasoningEffortFormat: 'messages' });
   });
 
-  it('reads the public Go directory without a key and retains the saved wire format', async () => {
-    const fetcher = vi.fn(async () => json({ data: [{ id: 'test-model', modalities: { input: ['text', 'image/png'] }, limit: { context: 65000, input: 56000, output: 9000 },
-      capabilities: { tools: { supported: true }, reasoning: { supported: true, effort: ['high', 'max'], default: { type: 'effort', value: 'high' } } } }] }));
-    const f = fixture(fetcher);
-    Object.assign(f.store.provider, { kind: 'opencode-go', presetId: 'opencode-go', baseUrl: 'https://opencode.ai/inference/go/openai/v1', hasSecret: false });
-    f.store.models = [{ ...legacyModel, wireApi: 'responses' }];
-    const [row] = (await f.catalog.previewParameters('api')).rows;
-    expect(f.prepareRequest).not.toHaveBeenCalled();
-    expect(fetcher).toHaveBeenCalledWith('https://opencode.ai/inference/go/v1/models', expect.objectContaining({ headers: {} }));
-    expect(Object.fromEntries(row.all.map(c => [c.field, c.after]))).toMatchObject({ maxInputTokens: 56000, maxOutputTokens: 9000, tools: true, vision: true, defaultReasoningEffort: 'high', reasoningEffortFormat: 'responses' });
-  });
-
-  it('falls back to the exact supplier dictionary offline and requires opt-in for third-party equivalents', async () => {
-    const f = fixture();
-    Object.assign(f.store.provider, { kind: 'codex', presetId: 'codex-subscription', baseUrl: 'https://chatgpt.com/backend-api/codex', hasSecret: false });
-    f.store.models = [{ ...legacyModel, upstreamId: 'gpt-6.1-terra', wireApi: 'responses' }];
-    const offline = await f.catalog.previewParameters('api');
-    expect(offline.catalogError).toBeTruthy();
-    expect(offline.rows[0].all.map(c => c.field)).not.toContain('contextWindow');
-    expect(offline.rows[0].all.find(c => c.field === 'reasoningEfforts')).toMatchObject({ after: ['low', 'medium', 'high', 'xhigh', 'max'], source: 'dictionary' });
-    Object.assign(f.store.provider, provider, { hasSecret: false });
-    expect((await f.catalog.previewParameters('api')).rows).toEqual([]);
-    const reference = (await f.catalog.previewParameters('api', true)).rows[0];
-    expect(reference.reference?.manufacturer).toBe(true);
-    expect(reference.all.find(c => c.field === 'contextWindow')?.after).toBe(1050000);
-    f.store.models[0].upstreamId += '-private';
-    expect((await f.catalog.previewParameters('api', true)).rows).toEqual([]);
-  });
-
   it('honors explicit live negatives and rejects concurrent edits to a preview batch', async () => {
     const f = fixture(async () => json({ data: [{ id: 'deepseek-flash', thinking: false, input_modalities: ['text'], effort: { supported_levels: [] } }] }));
     Object.assign(f.store.provider, { presetId: 'deepseek', baseUrl: 'https://api.deepseek.com' });
@@ -198,8 +154,6 @@ describe('real model catalog discovery and batch selection', () => {
 
   it.each([
     ['qwen-token', 'qwen3.8-flash', 'chat-completions', { thinking: true, vision: true }],
-    ['grok-build', 'grok-4.7', 'responses', { thinking: true, reasoningEfforts: ['low', 'medium', 'high', 'xhigh'] }],
-    ['copilot-subscription', 'grok-4.5', 'chat-completions', { thinking: true, reasoningEfforts: ['low', 'medium', 'high'] }],
   ] as const)('keeps offline %s specifications scoped to the published route', async (presetId, upstreamId, wireApi, expected) => {
     const preset = presetById(presetId)!;
     const f = fixture();
@@ -207,7 +161,7 @@ describe('real model catalog discovery and batch selection', () => {
     f.store.models = [{ ...legacyModel, upstreamId, wireApi }];
     const row = (await f.catalog.previewParameters('api')).rows[0];
     expect(Object.fromEntries(row.all.map(c => [c.field, c.after]))).toMatchObject(expected);
-    Object.assign(f.store.provider, { nativeAdapter: undefined, baseUrl: 'https://unknown.invalid/v1' });
+    Object.assign(f.store.provider, { baseUrl: 'https://unknown.invalid/v1' });
     expect((await f.catalog.previewParameters('api')).rows).toEqual([]);
   });
   it('fills missing saved reasoning only on explicit request using current upstream levels and the same model identity', async () => {
@@ -345,41 +299,6 @@ describe('real model catalog discovery and batch selection', () => {
     expect(candidates[0]).not.toHaveProperty('metadataInferred');
     const added = f.catalog.addSelected('api', [{ upstreamId: 'unknown-large-output' }, { upstreamId: 'MiniMax-M2.5' }]).added;
     expect(added.map(model => model.maxOutputTokens)).toEqual([50000, 8000]);
-  });
-  it('keeps native subscription limits authoritative and never fills from public API defaults', async () => {
-    const f = fixture(vi.fn(async () => json({ models: [{ slug: 'gpt-6.1-sol', context_window: 272000,
-      capabilities: { limits: { max_prompt_tokens: 265000, max_output_tokens: 7000 }, supports: { thinking: false } },
-      supported_reasoning_levels: [] }] })) as typeof fetch);
-    f.store.provider = { ...provider, kind: 'codex', presetId: 'codex-subscription', baseUrl: 'https://chatgpt.com/backend-api/codex' };
-    const candidate = (await f.catalog.discover('api')).models[0];
-    expect(candidate).toMatchObject({ contextWindow: 272000, maxInputTokens: 265000, maxOutputTokens: 7000, thinking: false, reasoningEfforts: [] });
-    expect(candidate).not.toHaveProperty('metadataInferred'); expect(candidate).not.toHaveProperty('metadataReference');
-  });
-  it.each(['codex', 'copilot'] as const)('fills only missing thinking defaults for the %s subscription directory', async kind => {
-    const entry = { id: 'gpt-6.1-sol', context_window: 272000, max_input_tokens: 265000, max_output_tokens: 7000, tools: false, vision: false };
-    const f = fixture(vi.fn(async () => json(kind === 'codex' ? { models: [entry] } : { data: [entry] })) as typeof fetch);
-    f.store.provider = { ...provider, kind, presetId: kind === 'codex' ? 'codex-subscription' : 'copilot-subscription', baseUrl: kind === 'codex' ? 'https://chatgpt.com/backend-api/codex' : 'https://api.githubcopilot.com' };
-    const discovered = (await f.catalog.discover('api')).models[0];
-    const wireApi = kind === 'codex' ? 'responses' : 'chat-completions';
-    expect(discovered).toMatchObject({ contextWindow: 272000, maxInputTokens: 265000, maxOutputTokens: 7000, tools: false, vision: false, thinking: true, reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultReasoningEffort: 'medium', reasoningEffortFormat: wireApi });
-    expect(discovered.metadataInferred).toEqual(expect.arrayContaining(['thinking', 'reasoningEfforts', 'defaultReasoningEffort', 'reasoningEffortFormat']));
-    for (const field of ['contextWindow', 'maxInputTokens', 'maxOutputTokens', 'tools', 'vision']) expect(discovered.metadataInferred).not.toContain(field);
-    expect(discovered).not.toHaveProperty('metadataReference');
-    const selected = f.catalog.addSelected('api', [{ upstreamId: 'gpt-6.1-sol' }]).added[0];
-    const adapterStore = {
-      listModels: () => f.store.listModels(), listProviders: () => [f.store.provider], getProvider: (id: string) => f.store.getProvider(id), gatewayKey: () => 'SYNTHETIC_ONLY',
-      listBindings: () => ['vscode', 'copilot'].map(id => ({ id, name: id, enabled: true, mode: 'aggregate', providerIds: ['api'], modelIds: [selected.id], defaultModelId: selected.id, note: '' } as ToolBinding)),
-    };
-    const output = JSON.parse(buildConfig(adapterStore, 'vscode', 18181).content)[0].models[0];
-    expect(output).toMatchObject({ maxInputTokens: 265000, maxOutputTokens: 7000, thinking: true, supportsReasoningEffort: selected.reasoningEfforts, defaultReasoningEffort: 'medium', reasoningEffortFormat: wireApi });
-    expect(buildCopilotDesktopPlan(adapterStore, 18181).providers[0].models[0].supportedReasoningEfforts).toEqual(selected.reasoningEfforts);
-  });
-  it('leaves unknown native subscription models without guessed reasoning levels or public API limits', async () => {
-    const f = fixture(vi.fn(async () => json({ data: [{ id: 'subscription-private-model' }] })) as typeof fetch);
-    f.store.provider = { ...provider, kind: 'copilot', presetId: 'copilot-subscription', baseUrl: 'https://api.githubcopilot.com' };
-    const discovered = (await f.catalog.discover('api')).models[0];
-    expect(discovered).toMatchObject({ contextWindow: 0, tools: false, vision: false });
-    for (const key of ['thinking', 'reasoningEfforts', 'defaultReasoningEffort', 'reasoningEffortFormat', 'maxInputTokens', 'maxOutputTokens']) expect(discovered).not.toHaveProperty(key);
   });
   it('keeps every saved specification and absent old field unchanged during rediscovery', async () => {
     const f = fixture(vi.fn(async () => json({ data: [{ id: 'saved-model', max_input_tokens: 100000, max_output_tokens: 50000, thinking: true, supported_reasoning_levels: ['high'] }, { id: 'gpt-6.1-sol' }] })) as typeof fetch);
@@ -589,15 +508,6 @@ describe('real model catalog discovery and batch selection', () => {
     expect(f.store.models).toEqual([saved]);
     expect(f.store.batches).toHaveLength(1);
   });
-  it('accepts native subscription strings and objects but always keeps Responses', async () => {
-    const f = fixture(vi.fn(async () => json({ models: ['native-model', { slug: 'native-other', display_name: 'Native Display', contextWindow: 250000 }] })) as typeof fetch);
-    f.store.provider = { ...provider, kind: 'codex', presetId: 'codex-subscription', baseUrl: 'https://chatgpt.com/backend-api/codex' };
-    const result = await f.catalog.discover('api');
-    expect(result.models.map(model => model.upstreamId)).toEqual(['native-model', 'native-other']);
-    expect(result.models.every(model => model.wireApi === 'responses')).toBe(true);
-    expect(() => f.catalog.addSelected('api', [{ upstreamId: 'native-model', wireApi: 'chat-completions' }])).toThrow('Responses');
-    expect(f.store.models).toEqual([]);
-  });
   it('follows only same model route pagination and handles has_more cursors', async () => {
     const urls: string[] = [];
     const f = fixture(vi.fn(async url => {
@@ -764,490 +674,5 @@ describe('real model catalog discovery and batch selection', () => {
     expect(f.store.batches[0][0]).toMatchObject({ reasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'low' });
     expect(() => f.catalog.addSelected('api', [{ upstreamId: 'invalid-default', defaultReasoningEffort: 'high' }])).toThrow('默认思考强度');
     expect(f.store.batches).toHaveLength(1);
-  });
-});
-
-describe('submitting a discovery dialog after the catalog expires', () => {
-  const ids = ['kimi-k3', 'mimo-v2.6-flash', 'mimo-v2.6-pro', 'minimax-m3.1-flash', 'minimax-m3', 'step-5-preview', 'qwen3.8-flash', 'qwen3.8-max'];
-  const directory = (rows: Record<string, unknown>[] = ids.map(id => ({ id }))) => json({
-    data: rows, modeldock_history: { source: 'trae-client', currentVerified: true, message: 'Fixture directory' },
-  });
-  async function open() {
-    const { store, prepareRequest } = fixture();
-    store.provider = { ...store.provider, nativeAdapter: 'trae', presetId: 'trae-cn-relay' };
-    let now = 0;
-    const nativeModels = vi.fn(async () => directory());
-    const catalog = new ModelCatalog(store, { prepareRequest }, { nativeModels, now: () => now });
-    const result = await catalog.discover('api');
-    expect(result.ok).toBe(true);
-    now += 11 * 60 * 1000;
-    const selected = ids.map(upstreamId => ({ upstreamId, alias: 'user-' + upstreamId, contextWindow: 65536 }));
-    return { catalog, store, nativeModels, selected };
-  }
-  it('refreshes once for concurrent clicks, preserves all eight selections and edits, and skips duplicates', async () => {
-    const f = await open(), editable = vi.fn();
-    const [first, second] = await Promise.all([f.catalog.addSelectedWithRefresh('api', f.selected, editable), f.catalog.addSelectedWithRefresh('api', f.selected, editable)]);
-    expect(first.added.map(m => ({ upstreamId: m.upstreamId, alias: m.alias, contextWindow: m.contextWindow }))).toEqual(f.selected);
-    expect(second.skipped).toEqual(ids);
-    expect(f.nativeModels).toHaveBeenCalledTimes(2);
-    expect(editable).toHaveBeenCalledTimes(4);
-    expect(f.store.batches).toHaveLength(1);
-    expect((await f.catalog.addSelectedWithRefresh('api', f.selected, editable)).skipped).toEqual(ids);
-    expect(f.nativeModels).toHaveBeenCalledTimes(2);
-  });
-  it.each(['removed', 'restricted'])('rejects the entire batch when a selected route is now %s', async state => {
-    const f = await open();
-    const rows = ids.slice(0, -1).map(id => ({ id }));
-    f.nativeModels.mockResolvedValueOnce(directory(state === 'removed' ? rows : [...rows,
-      { id: ids.at(-1), modeldock_catalog_importable: false, modeldock_catalog_blocked_reason: 'account-access' }]));
-    await expect(f.catalog.addSelectedWithRefresh('api', f.selected, vi.fn())).rejects.toThrow(state === 'removed' ? '最近读取' : '没有此模型的使用权限');
-    expect(f.store.batches).toEqual([]);
-  });
-  it('retries a failed automatic refresh only on the next submission and never writes using the expired result', async () => {
-    const f = await open();
-    f.nativeModels.mockResolvedValueOnce(json({}, 503));
-    await expect(f.catalog.addSelectedWithRefresh('api', f.selected, vi.fn())).rejects.toThrow('503');
-    expect(f.nativeModels).toHaveBeenCalledTimes(2);
-    expect(f.store.batches).toEqual([]);
-    expect((await f.catalog.addSelectedWithRefresh('api', f.selected, vi.fn())).added).toHaveLength(8);
-    expect(f.nativeModels).toHaveBeenCalledTimes(3);
-  });
-  it.each(['new-login', 'config-edit', 'manual-refresh'])('refuses an automatic submission superseded by %s', async change => {
-    const f = await open();
-    let finish!: (response: Response) => void;
-    f.nativeModels.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
-    const added = f.catalog.addSelectedWithRefresh('api', f.selected, vi.fn());
-    if (change === 'new-login') f.catalog.invalidate('api');
-    if (change === 'config-edit') f.store.provider.baseUrl += '/changed';
-    if (change === 'manual-refresh') expect((await f.catalog.discover('api')).ok).toBe(true);
-    finish(directory());
-    await expect(added).rejects.toThrow('供应商配置已变化');
-    expect(f.store.batches).toEqual([]);
-  });
-  it('does not revive invalidated or edited sources, and rechecks the edit lock after I/O', async () => {
-    const f = await open();
-    await expect(f.catalog.addSelectedWithRefresh('api', f.selected, vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw new Error('正在还原'); }))).rejects.toThrow('正在还原');
-    expect(f.nativeModels).toHaveBeenCalledTimes(2);
-    expect(f.store.batches).toEqual([]);
-    f.store.provider.baseUrl += '/changed';
-    await expect(f.catalog.addSelectedWithRefresh('api', f.selected, vi.fn())).rejects.toThrow('供应商配置已变化');
-    f.catalog.invalidate('api');
-    await expect(f.catalog.addSelectedWithRefresh('api', f.selected, vi.fn())).rejects.toThrow('目录已过期');
-    expect(f.nativeModels).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe('native discovery history metadata and the complete selection directory', () => {
-  function nativeFixture(adapter: NonNullable<Provider['nativeAdapter']>, payload: unknown) {
-    const fetcher = vi.fn(async () => { throw new Error('Unexpected external catalog request'); });
-    const f = fixture(fetcher as typeof fetch);
-    f.store.provider = { ...provider, nativeAdapter: adapter,
-      presetId: adapter === 'trae' ? 'trae-cn-relay' : 'jetbrains-central' };
-    const nativeModels = vi.fn(async () => json(payload));
-    const catalog = new ModelCatalog(f.store, { prepareRequest: f.prepareRequest }, { fetch: fetcher as typeof fetch, nativeModels });
-    return { ...f, catalog, nativeModels, fetcher };
-  }
-
-  it.each([
-    ['trae', 'trae-client'],
-  ] as const)('retains all %s routes for explicit selection while projecting verified history only into discovery', async (adapter, source) => {
-    const f = nativeFixture(adapter, { modeldock_history: { source, currentVerified: true, message: '已核对官方客户端当前目录。' }, data: [
-      { id: 'current-model', modeldock_catalog_visibility: 'current' },
-      { id: 'historical-model', modeldock_catalog_visibility: 'historical' },
-      { id: 'unclassified-model' },
-    ] });
-    const result = await f.catalog.discover('api');
-    expect(result).toMatchObject({ ok: true, history: { source, currentVerified: true, message: '已核对官方客户端当前目录。' } });
-    expect(result.models).toMatchObject([
-      { upstreamId: 'current-model', catalogVisibility: 'current' },
-      { upstreamId: 'historical-model', catalogVisibility: 'historical' },
-      { upstreamId: 'unclassified-model' },
-    ]);
-    expect(result.models[2]).not.toHaveProperty('catalogVisibility');
-    // A renderer projection cannot narrow the main process's latest full directory.
-    result.models = result.models.filter(model => model.catalogVisibility !== 'historical');
-    const saved = f.catalog.addSelected('api', [{ upstreamId: 'historical-model' }, { upstreamId: 'unclassified-model' }]).added;
-    expect(saved.map(model => model.upstreamId)).toEqual(['historical-model', 'unclassified-model']);
-    for (const model of saved) expect(model).not.toHaveProperty('catalogVisibility');
-    expect(f.nativeModels).toHaveBeenCalledOnce();
-    expect(f.fetcher).not.toHaveBeenCalled();
-    expect(f.prepareRequest).not.toHaveBeenCalled();
-  });
-
-  it('keeps saved routing/settings unchanged while rediscovery uses the latest native visibility', async () => {
-    const f = nativeFixture('trae', { modeldock_history: { source: 'trae-client', currentVerified: true }, data: [
-      { id: 'saved-model', display_name: 'Upstream name', context_window: 100000, modeldock_catalog_visibility: 'historical' },
-    ] });
-    const saved = { id: 'saved', providerId: 'api', upstreamId: 'saved-model', alias: 'custom-route', displayName: 'My saved name',
-      wireApi: 'chat-completions' as const, contextWindow: 1234, tools: true, vision: false, enabled: true,
-      maxOutputTokens: 77, catalogVisibility: 'current' };
-    f.store.models = [saved];
-    const before = structuredClone(f.store.models);
-    const result = await f.catalog.discover('api');
-    expect(result.models[0]).toMatchObject({ existingModelId: 'saved', catalogVisibility: 'historical', alias: 'custom-route',
-      displayName: 'My saved name', contextWindow: 1234, tools: true, maxOutputTokens: 77 });
-    expect(f.catalog.addSelected('api', [{ upstreamId: 'saved-model' }])).toEqual({ added: [], skipped: ['saved-model'] });
-    expect(f.store.models).toEqual(before);
-    expect(f.store.batches).toEqual([]);
-  });
-
-  it('keeps native display-only entries visible but rejects imports using the main-process cached restriction', async () => {
-    const f = nativeFixture('trae', { modeldock_history: { source: 'trae-client', currentVerified: true }, data: [
-      { id: 'current-without-route', modeldock_catalog_visibility: 'current', modeldock_catalog_importable: false },
-    ] });
-    const result = await f.catalog.discover('api');
-    expect(result).toMatchObject({ ok: true, models: [{ upstreamId: 'current-without-route', catalogVisibility: 'current', catalogImportable: false }] });
-    // Neither editing the public result nor forging selection metadata can grant a route.
-    delete result.models[0].catalogImportable;
-    const selection = { upstreamId: 'current-without-route', catalogImportable: true, wireApi: 'chat-completions' as const };
-    expect(() => f.catalog.addSelected('api', [selection])).toThrow('尚未核实可用的官方调用通道');
-    expect(f.store.models).toEqual([]); expect(f.store.batches).toEqual([]);
-  });
-
-  it('rejects an entire mixed native batch before saving any importable model', async () => {
-    const f = nativeFixture('trae', { modeldock_history: { source: 'trae-client', currentVerified: false }, data: [
-      { id: 'verified-route', modeldock_catalog_visibility: 'current' },
-      { id: 'unknown-route', modeldock_catalog_importable: false },
-    ] });
-    await f.catalog.discover('api');
-    expect(() => f.catalog.addSelected('api', [{ upstreamId: 'verified-route' }, { upstreamId: 'unknown-route' }])).toThrow('尚未核实可用的官方调用通道');
-    expect(f.store.models).toEqual([]); expect(f.store.batches).toEqual([]);
-  });
-
-  it('preserves existing native models while projecting a fresh restriction and skips them before admitting a new verified route', async () => {
-    const f = nativeFixture('trae', { modeldock_history: { source: 'trae-client', currentVerified: true }, data: [
-      { id: 'saved-route', modeldock_catalog_visibility: 'current', modeldock_catalog_importable: false },
-      { id: 'verified-new-route', modeldock_catalog_visibility: 'current' },
-    ] });
-    const saved = { id: 'saved', providerId: 'api', upstreamId: 'saved-route', alias: 'unchanged-route', displayName: 'My saved model',
-      wireApi: 'chat-completions' as const, contextWindow: 1234, tools: true, vision: false, enabled: false, maxOutputTokens: 77 };
-    f.store.models = [saved]; const before = structuredClone(saved);
-    const result = await f.catalog.discover('api');
-    expect(result.models[0]).toMatchObject({ existingModelId: 'saved', catalogImportable: false, alias: saved.alias, displayName: saved.displayName });
-    expect(f.store.models).toEqual([before]);
-    expect(f.catalog.addSelected('api', [{ upstreamId: 'saved-route' }, { upstreamId: 'verified-new-route' }])).toMatchObject({ skipped: ['saved-route'], added: [{ upstreamId: 'verified-new-route' }] });
-    expect(f.store.models[0]).toEqual(before);
-    expect(f.store.models[1]).not.toHaveProperty('catalogImportable');
-    expect((await f.catalog.discover('api')).models[0].catalogImportable).toBe(false);
-  });
-
-  it.each([false, true])('does not lose a native import restriction when duplicate IDs put the restricted row first=%s', async restrictedFirst => {
-    const rows = [{ id: 'same-route', modeldock_catalog_visibility: 'current' },
-      { id: 'same-route', modeldock_catalog_visibility: 'current', modeldock_catalog_importable: false }];
-    const f = nativeFixture('trae', { modeldock_history: { source: 'trae-client', currentVerified: true }, data: restrictedFirst ? rows.reverse() : rows });
-    expect((await f.catalog.discover('api')).models).toMatchObject([{ upstreamId: 'same-route', catalogImportable: false }]);
-    expect(() => f.catalog.addSelected('api', [{ upstreamId: 'same-route' }])).toThrow('尚未核实可用的官方调用通道');
-    expect(f.store.batches).toEqual([]);
-  });
-
-  it.each([false, true])('preserves the strongest TRAE account reason for duplicate entries in either order (reversed=%s)', async reversed => {
-    const rows = [undefined, 'access-unknown', 'account-access'].map(reason => ({
-      id: 'restricted', display_name: 'Same display name', modeldock_catalog_visibility: reason === 'account-access' ? 'current' : 'historical',
-      modeldock_catalog_importable: false, modeldock_catalog_blocked_reason: reason,
-    }));
-    const f = nativeFixture('trae', { modeldock_history: { source: 'trae-client', currentVerified: true }, data: [
-      ...(reversed ? rows.reverse() : rows),
-      { id: 'open', display_name: 'Same display name', modeldock_catalog_visibility: 'current', modeldock_catalog_blocked_reason: 'account-access' },
-      { id: 'unverified', modeldock_catalog_importable: false, modeldock_catalog_blocked_reason: 'access-unknown' },
-    ] });
-    const result = await f.catalog.discover('api');
-    expect(result.models[0]).toMatchObject({ catalogVisibility: 'current', catalogImportable: false, catalogBlockedReason: 'account-access' });
-    expect(result.models[1]).not.toHaveProperty('catalogBlockedReason');
-    expect(result.models[2]).toMatchObject({ catalogImportable: false, catalogBlockedReason: 'access-unknown' });
-    expect(() => f.catalog.addSelected('api', [{ upstreamId: 'restricted' }])).toThrow('当前 TRAE 账号没有此模型的使用权限');
-    expect(() => f.catalog.addSelected('api', [{ upstreamId: 'unverified' }])).toThrow('未能确认当前 TRAE 账号是否有权');
-    expect(f.catalog.addSelected('api', [{ upstreamId: 'open' }]).added).toHaveLength(1);
-  });
-
-  it('keeps legacy wording for an unknown restriction or a non-TRAE native adapter', async () => {
-    for (const [adapter, source, reason] of [['trae', 'trae-client', 'new-code']] as const) {
-      const f = nativeFixture(adapter, { modeldock_history: { source, currentVerified: true }, data: [
-        { id: 'blocked', modeldock_catalog_importable: false, modeldock_catalog_blocked_reason: reason },
-      ] });
-      expect((await f.catalog.discover('api')).models[0]).not.toHaveProperty('catalogBlockedReason');
-      expect(() => f.catalog.addSelected('api', [{ upstreamId: 'blocked' }])).toThrow('尚未核实可用的官方调用通道');
-    }
-  });
-
-  it.each(['custom', 'trae-cn-relay'] as const)('ignores history-shaped fields from an ordinary %s upstream', async presetId => {
-    const f = fixture(vi.fn(async () => json({ modeldock_history: { source: 'trae-client', currentVerified: true }, data: [
-      { id: 'ordinary-model', modeldock_catalog_visibility: 'historical', modeldock_catalog_importable: false, modeldock_catalog_blocked_reason: 'account-access' },
-    ] })) as typeof fetch);
-    f.store.provider.presetId = presetId;
-    const result = await f.catalog.discover('api');
-    expect(result).toMatchObject({ ok: true, models: [{ upstreamId: 'ordinary-model' }] });
-    expect(result).not.toHaveProperty('history');
-    expect(result.models[0]).not.toHaveProperty('catalogVisibility');
-    expect(result.models[0]).not.toHaveProperty('catalogImportable');
-    expect(result.models[0]).not.toHaveProperty('catalogBlockedReason');
-    expect(f.catalog.addSelected('api', [{ upstreamId: 'ordinary-model' }]).added).toHaveLength(1);
-  });
-
-  it.each([
-    ['trae', { source: 'jetbrains-client', currentVerified: true }],
-    ['trae', { source: 'trae-client', currentVerified: 'true' }],
-    ['trae', { source: 'trae-client' }],
-    ['trae', undefined],
-  ] as const)('does not accept foreign or unverified history metadata for %s (%j)', async (adapter, history) => {
-    const f = nativeFixture(adapter, { modeldock_history: history, data: [{ id: 'native-model', modeldock_catalog_visibility: 'historical', modeldock_catalog_importable: false }] });
-    const result = await f.catalog.discover('api');
-    expect(result.ok).toBe(true);
-    expect(result).not.toHaveProperty('history');
-    expect(result.models[0]).not.toHaveProperty('catalogVisibility');
-    expect(result.models[0]).not.toHaveProperty('catalogImportable');
-    expect(f.catalog.addSelected('api', [{ upstreamId: 'native-model' }]).added).toHaveLength(1);
-  });
-
-  it('preserves unknown visibility and bounded native provenance without claiming a verified current set', async () => {
-    const f = nativeFixture('trae', { modeldock_history: { source: 'trae-client', currentVerified: false, message: 'unsafe\nmessage' }, data: [
-      { id: 'known-historical', modeldock_catalog_visibility: 'historical' },
-      { id: 'unknown-model', modeldock_catalog_visibility: 'unknown' },
-      { id: 'invalid-model', modeldock_catalog_visibility: true },
-    ] });
-    const result = await f.catalog.discover('api');
-    expect(result.history).toEqual({ source: 'trae-client', currentVerified: false });
-    expect(result.models[0].catalogVisibility).toBe('historical');
-    expect(result.models[1]).not.toHaveProperty('catalogVisibility');
-    expect(result.models[2]).not.toHaveProperty('catalogVisibility');
-  });
-
-  it.each(['codex', 'grok', 'copilot'] as const)('resolves a trusted %s subscription directory exactly once without preparing OAuth again', async kind => {
-    const f = fixture(vi.fn() as typeof fetch);
-    f.store.provider = { ...provider, kind, baseUrl: kind === 'copilot' ? 'https://api.githubcopilot.com' : 'https://api.example.test/v1' };
-    const nativeModels = vi.fn(async () => json({ modeldock_history: { source: `${kind}-client`, currentVerified: true }, data: [
-      { id: 'current-model', modeldock_catalog_visibility: 'current' },
-      { id: 'historical-model', modeldock_catalog_visibility: 'historical' },
-    ] }));
-    const catalog = new ModelCatalog(f.store, { prepareRequest: f.prepareRequest }, { fetch: vi.fn() as typeof fetch, nativeModels });
-    const result = await catalog.discover('api');
-    expect(result).toMatchObject({ ok: true, history: { source: `${kind}-client`, currentVerified: true } });
-    expect(result.models.map(model => model.catalogVisibility)).toEqual(['current', 'historical']);
-    expect(nativeModels).toHaveBeenCalledOnce(); expect(f.prepareRequest).not.toHaveBeenCalled();
-    expect(catalog.addSelected('api', [{ upstreamId: 'historical-model' }]).added).toHaveLength(1);
-  });
-
-  it('checks the narrow port once then preserves ordinary authenticated HTTP pagination when it has no directory', async () => {
-    const fetcher = vi.fn(async () => json({ data: [{ id: fetcher.mock.calls.length === 1 ? 'first' : 'second' }], ...(fetcher.mock.calls.length === 1 ? { next: '?page=2' } : {}) }));
-    const f = fixture(fetcher as typeof fetch), nativeModels = vi.fn(async () => undefined);
-    const catalog = new ModelCatalog(f.store, { prepareRequest: f.prepareRequest }, { fetch: fetcher as typeof fetch, nativeModels });
-    expect((await catalog.discover('api')).models.map(model => model.upstreamId)).toEqual(['first', 'second']);
-    expect(nativeModels).toHaveBeenCalledOnce(); expect(f.prepareRequest).toHaveBeenCalledOnce(); expect(fetcher).toHaveBeenCalledTimes(2);
-  });
-
-  it('rejects a paginated trusted directory without retrying its port or falling back to HTTP/OAuth', async () => {
-    const f = nativeFixture('trae', { data: [{ id: 'partial-model' }], next: '?page=2' });
-    expect(await f.catalog.discover('api')).toMatchObject({ ok: false, errorCategory: 'invalid-response', models: [] });
-    expect(f.nativeModels).toHaveBeenCalledOnce(); expect(f.prepareRequest).not.toHaveBeenCalled(); expect(f.fetcher).not.toHaveBeenCalled();
-    expect(() => f.catalog.addSelected('api', [{ upstreamId: 'partial-model' }])).toThrow('目录已过期');
-  });
-
-  it('does not fall back to ordinary OAuth or HTTP when a persisted native adapter is unavailable', async () => {
-    const f = fixture(vi.fn() as typeof fetch); f.store.provider.nativeAdapter = 'trae';
-    const nativeModels = vi.fn(async () => undefined), fetcher = vi.fn();
-    const catalog = new ModelCatalog(f.store, { prepareRequest: f.prepareRequest }, { fetch: fetcher as typeof fetch, nativeModels });
-    expect(await catalog.discover('api')).toMatchObject({ ok: false, errorCategory: 'invalid-provider', models: [] });
-    expect(nativeModels).toHaveBeenCalledOnce(); expect(f.prepareRequest).not.toHaveBeenCalled(); expect(fetcher).not.toHaveBeenCalled();
-  });
-
-  it('uses the official Grok OAuth hidden parser defaults without filtering supported_in_api or guessing versions', async () => {
-    const f = fixture(vi.fn(async () => json({ modeldock_history: { source: 'grok-client', currentVerified: false, message: 'FOREIGN_MESSAGE' }, data: [
-      { id: 'old-looking-1', hidden: false, supported_in_api: false, modeldock_catalog_visibility: 'historical' },
-      { id: 'new-looking-99', hidden: true }, { id: 'meta-hidden', _meta: { hidden: true } },
-      { id: 'default-visible' }, { id: 'explicit-visible', hidden: false, _meta: { hidden: true } },
-      { id: 'invalid-default', hidden: null, _meta: { hidden: true } },
-    ] })) as typeof fetch);
-    f.store.provider = { ...provider, kind: 'grok', presetId: 'grok-build', baseUrl: 'https://cli-chat-proxy.grok.com/v1' };
-    const result = await f.catalog.discover('api');
-    expect(result.history).toMatchObject({ source: 'grok-client', currentVerified: true });
-    expect(result.history?.message).toContain('本地实验/手动隐藏以客户端为准');
-    expect(JSON.stringify(result)).not.toContain('FOREIGN_MESSAGE');
-    expect(result.models.map(model => model.catalogVisibility)).toEqual(['current', 'historical', 'historical', 'current', 'current', 'current']);
-    expect(f.catalog.addSelected('api', [{ upstreamId: 'meta-hidden' }]).added[0].upstreamId).toBe('meta-hidden');
-  });
-
-  it('keeps Codex visibility authoritative over compatibility flags and preserves saved models absent from the latest directory', async () => {
-    const f = fixture(vi.fn(async () => json({ models: [
-      { slug: 'old-looking-1', visibility: 'list', hidden: true },
-      { slug: 'new-looking-99', visibility: 'hide', hidden: false },
-      { slug: 'direct-only', visibility: 'none' }, { slug: 'app-server-visible', hidden: false },
-      { slug: 'unrecognized-visibility', visibility: 'future', hidden: true },
-    ] })) as typeof fetch);
-    f.store.provider = { ...provider, kind: 'codex', presetId: 'codex-subscription', baseUrl: 'https://chatgpt.com/backend-api/codex' };
-    const saved: Model = { id: 'saved-removed', providerId: 'api', upstreamId: 'not-returned-anymore', alias: 'stable-route', displayName: 'Saved historical model',
-      wireApi: 'responses', contextWindow: 1234, tools: true, vision: false, enabled: true };
-    f.store.models = [saved];
-    const result = await f.catalog.discover('api');
-    expect(result.models.map(model => model.catalogVisibility)).toEqual(['current', 'historical', 'historical', 'current', undefined]);
-    expect(result.history).toMatchObject({ source: 'codex-client', currentVerified: false });
-    expect(result.models.some(model => model.upstreamId === saved.upstreamId)).toBe(false);
-    expect(f.store.models).toEqual([saved]);
-    expect(f.catalog.addSelected('api', [{ upstreamId: 'new-looking-99' }]).added).toHaveLength(1);
-    expect(f.store.models[0]).toEqual(saved);
-    expect(() => f.catalog.addSelected('api', [{ upstreamId: 'invented-retired-model' }])).toThrow('最近读取');
-  });
-
-  it('uses Copilot picker flags only for supported chat rows while keeping preview current and missing flags unknown', async () => {
-    const f = fixture(vi.fn(async () => json({ modeldock_history: { source: 'copilot-client', currentVerified: true }, data: [
-      { id: 'preview-current', model_picker_enabled: true, preview: true, capabilities: { type: 'chat' }, supported_endpoints: ['/responses'], modeldock_catalog_visibility: 'historical' },
-      { id: 'picker-hidden', model_picker_enabled: false, capabilities: { type: 'chat' }, supported_endpoints: ['/chat/completions'] },
-      { id: 'unknown-current', capabilities: { type: 'chat' }, supported_endpoints: ['/responses'] },
-      { id: 'embeddings', model_picker_enabled: true, capabilities: { type: 'embeddings' } },
-      { id: 'fim-only', model_picker_enabled: false, capabilities: { type: 'completion' } },
-      { id: 'unsupported-endpoint', model_picker_enabled: false, capabilities: { type: 'chat' }, supported_endpoints: ['/v1/messages'] },
-    ] })) as typeof fetch);
-    f.store.provider = { ...provider, kind: 'copilot', presetId: 'copilot-subscription', baseUrl: 'https://api.githubcopilot.com' };
-    const result = await f.catalog.discover('api');
-    expect(result.history).toMatchObject({ source: 'copilot-client', currentVerified: false });
-    expect(result.models.map(model => [model.upstreamId, model.catalogVisibility])).toEqual([
-      ['preview-current', 'current'], ['picker-hidden', 'historical'], ['unknown-current', undefined],
-    ]);
-    expect(f.catalog.addSelected('api', [{ upstreamId: 'picker-hidden' }]).added).toHaveLength(1);
-    for (const upstreamId of ['embeddings', 'fim-only', 'unsupported-endpoint']) expect(() => f.catalog.addSelected('api', [{ upstreamId }])).toThrow('最近读取');
-  });
-});
-
-describe('Codex native model directory compatibility and immutable pagination', () => {
-  const clientVersion = '0.159.0';
-  const initialUrl = `https://chatgpt.com/backend-api/codex/models?client_version=${clientVersion}`;
-  function codexFixture(fetcher: typeof fetch, accountId = 'synthetic-codex-account') {
-    const store = new MemoryStore();
-    store.provider = { ...provider, kind: 'codex', presetId: 'codex-subscription', baseUrl: 'https://chatgpt.com/backend-api/codex' };
-    const prepareRequest = vi.fn(async (p: Provider, path: string, body: Record<string, unknown>) => prepareUpstream(p, { accessToken: 'SYNTHETIC_ONLY', ...(accountId ? { accountId } : {}) }, path, body));
-    return { store, prepareRequest, catalog: new ModelCatalog(store, { prepareRequest }, { fetch: fetcher }) };
-  }
-
-  it('reproduces a missing client_version HTTP 400 and sends the fixed canonical URL and headers through a loopback fixture', async () => {
-    const seen: { url: string; method: string; auth?: string; originator?: string; version?: string; userAgent?: string; account?: string }[] = [];
-    const server = createServer((req, res) => {
-      seen.push({ url: req.url!, method: req.method!, auth: req.headers.authorization, originator: String(req.headers.originator ?? ''), version: String(req.headers.version ?? ''), userAgent: req.headers['user-agent'], account: String(req.headers['chatgpt-account-id'] ?? '') });
-      const requestUrl = new URL(req.url!, 'http://127.0.0.1');
-      res.setHeader('Content-Type', 'application/json');
-      if (requestUrl.searchParams.getAll('client_version').join(',') !== clientVersion) { res.statusCode = 400; res.end(JSON.stringify({ error: 'missing client_version PRIVATE_ERROR_BODY' })); return; }
-      res.end(JSON.stringify({ models: [{ slug: 'synthetic-codex-model', display_name: '目录模型', context_window: 200000 }] }));
-    }); servers.push(server);
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    const loopback = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-    const baseline = await fetch(`${loopback}/backend-api/codex/models`, { headers: { Authorization: 'Bearer SYNTHETIC_ONLY' } });
-    expect(baseline.status).toBe(400); await baseline.text();
-    const nativeFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      expect(String(input)).toBe(initialUrl);
-      const upstream = new URL(String(input));
-      // Canonical public URLs are never contacted; only this local fixture is used.
-      return fetch(`${loopback}${upstream.pathname}${upstream.search}`, init);
-    });
-    const f = codexFixture(nativeFetch as typeof fetch);
-    expect(modelCatalogEndpoint(f.store.provider)).toBe(initialUrl);
-    const result = await f.catalog.discover('api');
-    expect(result).toMatchObject({ ok: true, statusCode: 200 });
-    expect(result.models[0]).toMatchObject({ upstreamId: 'synthetic-codex-model', displayName: '目录模型', contextWindow: 200000, wireApi: 'responses' });
-    expect(seen[0].url).toBe('/backend-api/codex/models');
-    expect(seen[1]).toEqual({ url: `/backend-api/codex/models?client_version=${clientVersion}`, method: 'GET', auth: 'Bearer SYNTHETIC_ONLY', originator: 'codex_cli_rs', version: clientVersion, userAgent: `ModelDock/${appVersion}`, account: 'synthetic-codex-account' });
-    expect(nativeFetch).toHaveBeenCalledOnce(); expect(JSON.stringify(result)).not.toMatch(/SYNTHETIC_ONLY|PRIVATE_ERROR_BODY/);
-  });
-
-  it('parses native slugs/metadata and retains picker-hidden subscription models without treating unsupported_in_api as retirement', async () => {
-    const f = codexFixture(vi.fn(async () => json({ models: [
-      { id: 'catalog-entry-id', slug: 'native-visible', display_name: 'Native Visible', context_window: 272000, input_modalities: ['text', 'image'], supports_parallel_tool_calls: true },
-      { slug: 'hidden-flag', hidden: true }, { slug: 'hidden-native', is_hidden: true },
-      { slug: 'visibility-hide', visibility: 'hide' }, { slug: 'visibility-hidden', visibility: 'hidden' }, { slug: 'visibility-none', visibility: 'none' },
-      { slug: 'subscription-only', supported_in_api: false, visibility: 'list' },
-      { slug: 'parallel-false', supports_parallel_tool_calls: false },
-      { slug: 'explicit-tools-false', tools: false, supports_parallel_tool_calls: true },
-    ] })) as typeof fetch);
-    const result = await f.catalog.discover('api');
-    expect(result.ok).toBe(true);
-    expect(result.models.map(model => model.upstreamId)).toEqual(['native-visible', 'hidden-flag', 'hidden-native', 'visibility-hide', 'visibility-hidden', 'visibility-none', 'subscription-only', 'parallel-false', 'explicit-tools-false']);
-    expect(result.models[0]).toMatchObject({ displayName: 'Native Visible', contextWindow: 272000, tools: true, vision: true, metadataSource: 'upstream', metadataDefaults: [] });
-    expect(result.models[7]).toMatchObject({ tools: false, metadataDefaults: expect.arrayContaining(['tools']) });
-    expect(result.models[8]).toMatchObject({ tools: false }); expect(result.models[8].metadataDefaults).not.toContain('tools');
-    expect(result.models.map(model => model.catalogVisibility)).toEqual([undefined, 'historical', undefined, 'historical', undefined, 'historical', 'current', undefined, undefined]);
-    expect(result.history).toMatchObject({ source: 'codex-client', currentVerified: false });
-    expect(f.catalog.addSelected('api', [{ upstreamId: 'hidden-flag' }]).added).toHaveLength(1);
-    expect(f.catalog.addSelected('api', [{ upstreamId: 'subscription-only' }]).added[0].upstreamId).toBe('subscription-only');
-  });
-
-  it('accepts native model maps and keeps the complete directory when the default current projection is empty', async () => {
-    const mapped = codexFixture(vi.fn(async () => json({ models: {
-      'mapped-native': { display_name: 'Mapped Display', context_window: 128000 },
-      ignored: { slug: 'hidden-mapped', visibility: 'hide' },
-    } })) as typeof fetch);
-    expect((await mapped.catalog.discover('api')).models).toMatchObject([{ upstreamId: 'mapped-native', displayName: 'Mapped Display', contextWindow: 128000 }, { upstreamId: 'hidden-mapped', catalogVisibility: 'historical' }]);
-    const hidden = codexFixture(vi.fn(async () => json({ models: [{ slug: 'hidden-a', hidden: true }, { slug: 'hidden-b', visibility: 'hide' }] })) as typeof fetch);
-    const result = await hidden.catalog.discover('api');
-    expect(result).toMatchObject({ ok: true, history: { source: 'codex-client', currentVerified: true } });
-    expect(result.models.filter(model => model.catalogVisibility !== 'historical')).toEqual([]);
-    expect(result.models.map(model => model.upstreamId)).toEqual(['hidden-a', 'hidden-b']);
-    expect(hidden.store.models).toEqual([]);
-    expect(hidden.catalog.addSelected('api', [{ upstreamId: 'hidden-a' }]).added).toHaveLength(1);
-  });
-
-  it('preserves the immutable version through numeric pages, cursors and explicit safe links', async () => {
-    const urls: string[] = [];
-    const f = codexFixture(vi.fn(async input => {
-      urls.push(String(input));
-      if (urls.length === 1) return json({ models: [{ slug: 'page-a' }], next_page: 2 });
-      if (urls.length === 2) return json({ models: [{ slug: 'page-b' }], has_more: true, last_id: 'page-b' });
-      return json({ models: [{ slug: 'page-c' }] });
-    }) as typeof fetch);
-    expect((await f.catalog.discover('api')).models.map(model => model.upstreamId)).toEqual(['page-a', 'page-b', 'page-c']);
-    expect(urls).toEqual([initialUrl, `${initialUrl}&page=2`, `${initialUrl}&page=2&after=page-b`]);
-    for (const input of urls) expect(new URL(input).searchParams.getAll('client_version')).toEqual([clientVersion]);
-    let linkedFetchCount = 0;
-    const linked = codexFixture(vi.fn(async () => linkedFetchCount++ === 0 ? json({ models: [{ slug: 'link-a' }], next: `?client_version=${clientVersion}&page=2` }) : json({ models: [{ slug: 'link-b' }] })) as typeof fetch);
-    expect((await linked.catalog.discover('api')).models.map(model => model.upstreamId)).toEqual(['link-a', 'link-b']);
-    expect(linkedFetchCount).toBe(2);
-  });
-
-  it.each([
-    '?page=2', `?client_version=old-version&page=2`,
-    `?client_version=${clientVersion}&client_version=${clientVersion}&page=2`,
-    `?client_version=${clientVersion}&client_version=old-version&page=2`,
-    `?client_version=${clientVersion}&page=2&access_token=SYNTHETIC_ONLY`,
-    `https://attacker.example.test/backend-api/codex/models?client_version=${clientVersion}&page=2`,
-    `/backend-api/codex/responses?client_version=${clientVersion}&page=2`,
-  ])('rejects lost, duplicated, changed or unsafe Codex pagination before another credential-bearing request (%s)', async next => {
-    const fetcher = vi.fn(async () => json({ models: [{ slug: 'partial-native' }], next }));
-    const f = codexFixture(fetcher as typeof fetch);
-    const result = await f.catalog.discover('api');
-    expect(result).toMatchObject({ ok: false, errorCategory: 'invalid-response', models: [] });
-    expect(fetcher).toHaveBeenCalledOnce(); expect(JSON.stringify(result)).not.toContain('SYNTHETIC_ONLY');
-    expect(() => f.catalog.addSelected('api', [{ upstreamId: 'partial-native' }])).toThrow('目录已过期');
-    expect(f.store.batches).toEqual([]);
-  });
-
-  it('keeps API and Grok directories and Codex inference free of directory-only compatibility parameters', async () => {
-    for (const kind of ['openai-compatible', 'grok'] as const) {
-      const fetcher = vi.fn(async () => json({ data: [{ id: 'non-codex-model' }] }));
-      const f = fixture(fetcher as typeof fetch);
-      f.store.provider = kind === 'grok' ? { ...provider, kind, presetId: 'grok-build', baseUrl: 'https://api.x.ai/v1' } : { ...provider };
-      expect((await f.catalog.discover('api')).ok).toBe(true);
-      const [input, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
-      expect(input).toBe(`${f.store.provider.baseUrl}/models`);
-      expect(new URL(input).searchParams.has('client_version')).toBe(false);
-      expect(new Headers(init.headers).get('version')).toBeNull();
-      expect(new Headers(init.headers).get('Originator')).not.toBe('codex_cli_rs');
-      expect(modelCatalogEndpoint(f.store.provider)).toBe(input);
-    }
-    const f = codexFixture(vi.fn() as typeof fetch, '');
-    const inference = prepareUpstream(f.store.provider, { accessToken: 'SYNTHETIC_ONLY' }, '/responses', { input: 'synthetic input' });
-    expect(inference.url).toBe('https://chatgpt.com/backend-api/codex/responses');
-    expect(new URL(inference.url).searchParams.has('client_version')).toBe(false);
-    const withoutAccount = prepareUpstream(f.store.provider, { accessToken: 'SYNTHETIC_ONLY' }, '/models', {});
-    expect(withoutAccount.url).toBe(initialUrl); expect(withoutAccount.headers['ChatGPT-Account-Id']).toBeUndefined();
-  });
-
-  it('invalidates the previous successful Codex directory after HTTP 400 and never imports stale or partial entries', async () => {
-    const fetcher = vi.fn(async () => json({ models: [{ slug: 'old-native' }] }));
-    const f = codexFixture(fetcher as typeof fetch);
-    expect((await f.catalog.discover('api')).ok).toBe(true);
-    fetcher.mockImplementation(async () => json({ error: 'PRIVATE_ERROR_BODY SYNTHETIC_ONLY' }, 400));
-    const failed = await f.catalog.discover('api');
-    expect(failed).toMatchObject({ ok: false, statusCode: 400, models: [] });
-    expect(JSON.stringify(failed)).not.toMatch(/PRIVATE_ERROR_BODY|SYNTHETIC_ONLY/);
-    expect(() => f.catalog.addSelected('api', [{ upstreamId: 'old-native' }])).toThrow('目录已过期');
-    fetcher.mockImplementation(async () => json({ models: [{ slug: 'new-native' }] }));
-    expect((await f.catalog.discover('api')).models.map(model => model.upstreamId)).toEqual(['new-native']);
-    expect(() => f.catalog.addSelected('api', [{ upstreamId: 'old-native' }])).toThrow('最近读取');
-    expect(f.catalog.addSelected('api', [{ upstreamId: 'new-native' }]).added[0].upstreamId).toBe('new-native');
   });
 });

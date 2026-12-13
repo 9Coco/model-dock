@@ -2,24 +2,26 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runtimeFiles, verifyByokCode, verifyByokFile } from './byok-release.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const folder = join(root, 'dist-electron');
 const marker = JSON.parse(readFileSync(join(folder, 'runtime-build.json'), 'utf8'));
 const main = readFileSync(join(folder, 'main.cjs'));
-if (marker.mode !== 'production' || marker.entry !== 'main.cjs' || marker.sha256 !== createHash('sha256').update(main).digest('hex')) throw new Error('Production entry or build fingerprint is invalid.');
-for (const name of readdirSync(folder)) if (/^main-(?:smoke|dev)\.cjs(?:\.map)?$/.test(name) || name.endsWith('.cjs.map')) throw new Error('Development/test entry or source map is present in the release directory.');
-for (const symbol of ['verifyNetworkUi', 'createNetworkSmokeEngine', 'network-validation.json', 'MODELDOCK_SMOKE_NETWORK_HOLD', 'modeldock.trae-bridge', '/tool/trae', 'verifyJetBrainsPluginSwitch', 'jetbrains-plugin-validation.json', 'verifyProviderManagement', 'provider-management-validation.json', 'synthetic-provider-copy-key', 'verifyModelMetadata', 'model-metadata-validation.json', 'verifyCompactUi', 'verifySidebarScroll', 'verifyGatewayStartup', 'createGatewayStartupSmokeVault', 'gateway-startup-ready.json', 'authQuotaFixture', 'SYNTHETIC_COPILOT_QUOTA_TOKEN', 'MOCK_ACCESS_AUTH_NETWORK', 'verifyHistoryModels', 'createHistoryModelsFixture', 'MODELDOCK_SMOKE_MODEL_HISTORY_ONLY', 'SYNTHETIC_PRIVATE_MODEL_HISTORY_KEY']) if (main.toString('utf8').includes(symbol)) throw new Error(`Test implementation is present in production: ${symbol}`);
-for (const symbol of ['verifyContextMenus', 'context-menu-validation.json', 'synthetic-context-menu-key']) if (main.toString('utf8').includes(symbol)) throw new Error(`Context menu test implementation is present in production: ${symbol}`);
-for (const symbol of ['verifyOpenCodeDesktop', 'opencode-desktop-validation.json', 'synthetic-desktop-smoke-key', 'verifyRelaySubscriptions', 'relay-subscriptions-validation.json', 'synthetic-trae-relay-key', 'synthetic-jetbrains-relay-key']) if (main.toString('utf8').includes(symbol)) throw new Error(`Relay subscription test implementation is present in production: ${symbol}`);
-for (const symbol of ['verifyNavigationConsolidation', 'navigation-consolidation-validation.json', 'synthetic-navigation-api-key']) if (main.toString('utf8').includes(symbol)) throw new Error(`Navigation consolidation test implementation is present in production: ${symbol}`);
-for (const symbol of ['observeWindowPresentation', 'window-presentation-validation.json', 'probe-focus-request']) if (main.toString('utf8').includes(symbol)) throw new Error(`Window presentation test implementation is present in production: ${symbol}`);
-for (const symbol of ['verifySidebarLayout', 'sidebar-layout-validation.json', 'synthetic-sidebar-layout-key', 'revealSmokeNavigationTarget']) if (main.toString('utf8').includes(symbol)) throw new Error(`Sidebar layout test implementation is present in production: ${symbol}`);
-for (const symbol of ['verifyRelayClientImport', 'relay-client-import-validation.json', 'synthetic-relay-import-manual-key', 'qa-relay-client-import-stage', 'PRIVATE_RELAY_IMPORT', 'qa-relay-quota-mode', 'PRIVATE_RELAY_QUOTA_TOKEN_RAW_BODY', 'verifyRelayQuota', 'relay-quota-validation.json', 'PRIVATE_RELAY_QUOTA_MANUAL_KEY', 'createJetBrainsIdeFixture', 'verifyJetBrainsIdeImport', 'qa-jetbrains-ide-mode', 'PRIVATE_JETBRAINS_IDE_GRAZIE_TOKEN', 'jetbrains-ide-import-validation.json']) if (main.toString('utf8').includes(symbol)) throw new Error(`Relay test implementation is present in production: ${symbol}`);
-for (const symbol of ['CentralPiManager', 'TraeRelayManager', 'class JetBrainsIdeRelay', 'modeldock-central-pi']) if (main.toString('utf8').includes(symbol)) throw new Error(`Removed external relay implementation is present in production: ${symbol}`);
-for (const symbol of ['JetBrainsIdeAccounts', 'JetBrainsIdeImporter', 'JetBrainsIdeApi', 'JetBrainsGatewayAdapter', 'CentralNativeAccounts', 'CentralClientSessionReader', 'CentralGatewayAdapter', 'beginJetBrainsIdeImport', 'importJetBrainsIdeAccount', 'jetBrainsIdeImportCandidates', 'openJetBrainsAccountHelp', 'startJetBrainsRelay', 'stopJetBrainsRelay']) if (main.toString('utf8').includes(symbol)) throw new Error(`Removed JetBrains subscription implementation is present in production: ${symbol}`);
-const preload = readFileSync(join(folder, 'preload.cjs'), 'utf8');
-for (const symbol of ['beginJetBrainsIdeImport', 'importJetBrainsIdeAccount', 'jetBrainsIdeImportCandidates', 'openJetBrainsAccountHelp', 'startJetBrainsRelay', 'stopJetBrainsRelay']) if (preload.includes(symbol)) throw new Error(`Removed JetBrains subscription IPC is present in preload: ${symbol}`);
-for (const filename of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) if (!existsSync(join(root, filename))) throw new Error(`Release notice is missing: ${filename}`);
-if (existsSync(join(folder, 'central-pi-extension.mjs'))) throw new Error('Removed external relay extension is present in production.');
-console.log(JSON.stringify({ productionEntryVerified: true, testCodeRemoved: true, mode: marker.mode, sha256: marker.sha256 }));
+if (marker.version !== 1 || marker.mode !== 'production' || marker.entry !== 'main.cjs'
+    || marker.sha256 !== createHash('sha256').update(main).digest('hex')) {
+  throw new Error('Production entry or build fingerprint is invalid.');
+}
+for (const name of runtimeFiles.map(name => 'dist-electron/' + name).concat('dist/index.html', 'LICENSE', 'LICENSE-MIT', 'THIRD_PARTY_NOTICES.md')) {
+  if (!existsSync(join(root, name))) throw new Error('Missing production file: ' + name);
+}
+for (const directory of ['dist-electron', 'dist']) {
+  for (const item of readdirSync(join(root, directory), { recursive: true, withFileTypes: true })) {
+    const path = join(item.parentPath, item.name);
+    if (item.isSymbolicLink()) throw new Error('Unexpected link under ' + directory);
+    const name = path.slice(root.length + 1);
+    verifyByokFile(name);
+    if (item.isFile() && /\.(?:cjs|mjs|js)$/.test(name)) verifyByokCode(name, readFileSync(path, 'utf8'));
+  }
+}
+console.log(JSON.stringify({ productionEntryVerified: true, directByokOnly: true, mode: marker.mode, sha256: marker.sha256 }));

@@ -58,7 +58,7 @@ export function DiagnosticsPanel({ api, notify }: { api?: ModelDockApi; notify: 
     catch (problem) { if (mounted.current) notify(problem instanceof Error ? problem.message : '诊断日志操作失败。', 'error'); }
     finally { actionLocked.current = false; if (mounted.current) setBusy(''); }
   };
-  const noLogs = !api ? { title: '请在桌面应用中查看诊断日志', description: '诊断记录保存在本机，便于查看启动、授权、连接测试和配置同步问题。' }
+  const noLogs = !api ? { title: '请在桌面应用中查看诊断日志', description: '诊断记录保存在本机，便于查看启动、连接测试和配置同步问题。' }
     : !snapshot?.available ? { title: '诊断日志暂不可用', description: snapshot?.message || error || '请稍后刷新，或打开日志目录检查。' }
       : { title: search || level !== 'all' ? '没有符合筛选的诊断记录' : '还没有诊断记录', description: search || level !== 'all' ? '调整级别或搜索关键词后再查看。' : '应用运行时会记录关键操作的结果；点击刷新读取最新记录。' };
   const actionDisabled = !api || !!busy || loading || waitingForSearch || !snapshot?.available || !entries.length;
@@ -77,7 +77,7 @@ export function DiagnosticsPanel({ api, notify }: { api?: ModelDockApi; notify: 
 
   return <section className="panel diagnostics-panel" data-panel="diagnostics">
     <div className="diagnostics-heading">
-      <div><h2>诊断日志<span className="count-tag" data-diagnostics-count>{entries.length}</span></h2><p>查看应用启动、授权、连接测试和配置同步的结果。</p></div>
+      <div><h2>诊断日志<span className="count-tag" data-diagnostics-count>{entries.length}</span></h2><p>查看应用启动、连接测试和配置同步的结果。</p></div>
       <div className="diagnostics-actions">
         <button type="button" className="button small secondary" data-action="diagnostics-refresh" disabled={!api || !!busy || loading || waitingForSearch} onClick={() => void load()}><BusyIcon active={loading}><RefreshCw size={15} /></BusyIcon>刷新</button>
         <button type="button" className="button small secondary" data-action="diagnostics-copy" disabled={actionDisabled} onClick={() => void run('copy', async () => { await api!.copyText(await api!.diagnosticsText(query)); if (mounted.current) notify('筛选后的诊断日志已复制。'); })}><BusyIcon active={busy === 'copy'}><Copy size={15} /></BusyIcon>复制日志</button>

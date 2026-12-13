@@ -14,13 +14,12 @@ function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'modeldock-junie-config-')); roots.push(root);
   const targets = junieConfigTargets(root), backups = join(root, 'backups'), states = new Map<string, unknown>(), journals: unknown[] = [];
   const provider: Provider = { id: 'api', name: 'Fixture API', kind: 'openai-compatible', enabled: true, hasSecret: true, authStatus: 'ready', baseUrl: 'https://api.fixture.invalid/v1', note: '' };
-  const model: Model = { id: 'model', providerId: provider.id, upstreamId: 'native-model-id', alias: 'aggregate-model-alias', displayName: 'Selected fixture model', wireApi: 'responses', enabled: true, contextWindow: 64000, tools: true, vision: true };
+  const model: Model = { id: 'model', providerId: provider.id, upstreamId: 'native-model-id', alias: 'custom-model-alias', displayName: 'Selected fixture model', wireApi: 'responses', enabled: true, contextWindow: 64000, tools: true, vision: true };
   const binding: ToolBinding = { id: 'junie', name: 'Junie', enabled: true, mode: 'direct', providerIds: [provider.id], modelIds: [], modelSelection: 'all', defaultModelId: model.id, note: '' };
   const providers = [provider], models = [model];
   const store = {
     listModels: () => models, listProviders: () => providers, listBindings: () => [binding],
     getSecret: vi.fn(() => ({ apiKey: 'SYNTHETIC_UPSTREAM_KEY', accessToken: 'SYNTHETIC_OAUTH_NEVER_EXPORT' })),
-    gatewayKey: () => 'SYNTHETIC_LOCAL_KEY',
     getManagedState: <T>(key: string, fallback: T): T => structuredClone(states.has(key) ? states.get(key) as T : fallback),
     setManagedState: vi.fn((key: string, value: unknown) => { states.set(key, structuredClone(value)); }),
     createManagedBackup: vi.fn((kind: string, value: unknown) => { expect(kind).toBe('junie-config'); journals.push(structuredClone(value)); return 'synthetic-encrypted-backup.enc'; }),
@@ -30,7 +29,7 @@ function fixture() {
   const read = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
   const apply = (extra: JunieConfigOptions = {}) => applyJunieConfig(store, backups, root, { ...options, ...extra });
   const restore = (extra: JunieConfigOptions = {}) => restoreJunieOfficialConfig(store, backups, root, { ...options, ...extra });
-  const preview = (reveal = false) => buildJunieConfig(store, reveal, 19191, root, options);
+  const preview = (reveal = false) => buildJunieConfig(store, reveal, root, options);
   const files = () => Object.values(targets).map(path => existsSync(path) ? readFileSync(path, 'utf8') : null);
   return { root, targets, backups, states, journals, store, provider, providers, model, models, binding, options, write, read, apply, restore, preview, files };
 }
@@ -38,19 +37,17 @@ function fixture() {
 describe('Junie CLI and IDE custom profile configuration', () => {
   it('registers all sources with stable profile IDs, independent keys and a separate default shortcut', () => {
     const f = fixture();
-    f.providers.push({ ...f.provider, id: 'second', baseUrl: 'https://second.invalid/v1', name: 'Second' }, { ...f.provider, id: 'subscription', kind: 'codex' });
-    f.models.push({ ...f.model, id: 'second-model', providerId: 'second', alias: 'second-alias' }, { ...f.model, id: 'subscription-model', providerId: 'subscription', alias: 'subscription-alias' });
+    f.providers.push({ ...f.provider, id: 'second', baseUrl: 'https://second.invalid/v1', name: 'Second' });
+    f.models.push({ ...f.model, id: 'second-model', providerId: 'second', alias: 'second-alias' });
     f.binding.providerIds = f.providers.map(provider => provider.id);
     f.store.getSecret.mockImplementation((...args: unknown[]) => {
-      expect(args[0]).not.toBe('subscription');
       return { apiKey: args[0] === 'second' ? 'SYNTHETIC_SECOND_KEY' : 'SYNTHETIC_UPSTREAM_KEY', accessToken: 'NEVER_EXPORT' };
     });
     const first = JSON.parse(f.preview(true).content);
-    expect(Object.values(first.profiles)).toHaveLength(3);
+    expect(Object.values(first.profiles)).toHaveLength(2);
     expect(Object.values(first.profiles)).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: f.model.upstreamId, apiKey: 'SYNTHETIC_UPSTREAM_KEY', baseUrl: 'https://api.fixture.invalid/v1/responses' }),
       expect.objectContaining({ id: f.model.upstreamId, apiKey: 'SYNTHETIC_SECOND_KEY', baseUrl: 'https://second.invalid/v1/responses' }),
-      expect.objectContaining({ id: 'subscription-alias', apiKey: 'SYNTHETIC_LOCAL_KEY' }),
     ]));
     expect(JSON.stringify(first)).not.toContain('NEVER_EXPORT');
     f.apply();
@@ -96,13 +93,13 @@ describe('Junie CLI and IDE custom profile configuration', () => {
     expect(preview.canApply).toBe(true); expect(preview.instructions).toContain('全部所选模型分别写入');
     expect(preview).not.toHaveProperty('applyUnavailableReason');
     expect(f.store.getSecret).not.toHaveBeenCalled(); expect(f.files()).toEqual([null, null, null]); expect(f.states.size).toBe(0);
-    expect(preview.content).not.toMatch(/SYNTHETIC_|aggregate-model-alias/);
+    expect(preview.content).not.toMatch(/SYNTHETIC_|custom-model-alias/);
   });
 
   it('reports the same actionable missing-launcher reason in preview and apply without writing configuration', () => {
     const f = fixture();
     vi.spyOn(junieAcp, 'resolveJunieCommand').mockReturnValue(undefined);
-    const preview = buildJunieConfig(f.store, false, 19191, f.root);
+    const preview = buildJunieConfig(f.store, false, f.root);
     expect(preview.canApply).toBe(false);
     expect(preview.applyUnavailableReason).toBe('未找到可用的 Junie 启动程序。请先安装 Junie CLI，或在支持 ACP 的 JetBrains IDE 中安装 Junie，再重新同步。');
     expect(preview.instructions).toContain(preview.applyUnavailableReason);
@@ -118,7 +115,7 @@ describe('Junie CLI and IDE custom profile configuration', () => {
     const f = fixture(); f.apply();
     const resolver = vi.spyOn(junieAcp, 'resolveJunieCommand').mockReturnValue(undefined);
     f.binding.modelSelection = 'selected'; f.binding.modelIds = [];
-    const preview = buildJunieConfig(f.store, false, 19191, f.root);
+    const preview = buildJunieConfig(f.store, false, f.root);
     expect(preview).toMatchObject({ canApply: true, content: '' });
     expect(preview).not.toHaveProperty('applyUnavailableReason');
     expect(applyJunieConfig(f.store, f.backups, f.root)).toBe(f.targets.configPath);
@@ -131,17 +128,6 @@ describe('Junie CLI and IDE custom profile configuration', () => {
     const f = fixture(); f.model.wireApi = 'chat-completions'; f.model.contextWindow = 0;
     expect(JSON.parse(f.preview(true).content).profile).toEqual({ id: f.model.upstreamId, baseUrl: 'https://api.fixture.invalid/v1/chat/completions', apiType: 'OpenAICompletion', apiKey: 'SYNTHETIC_UPSTREAM_KEY', displayName: `${f.model.displayName} · ModelDock 默认`, providerName: f.provider.name });
     expect(f.preview(true).content).not.toContain('SYNTHETIC_OAUTH');
-  });
-
-  it('keeps subscription credentials in ModelDock and uses exact selected aliases and protocols for aggregation', () => {
-    const f = fixture(); f.binding.mode = 'aggregate'; f.provider.kind = 'codex';
-    f.store.getSecret.mockImplementation(() => { throw new Error('Subscription secrets must not be read'); });
-    expect(JSON.parse(f.preview(true).content).profile).toMatchObject({ id: f.model.alias, apiType: 'OpenAIResponses', baseUrl: 'http://127.0.0.1:19191/tool/junie/v1/responses', apiKey: 'SYNTHETIC_LOCAL_KEY' });
-    f.model.wireApi = 'chat-completions';
-    expect(JSON.parse(f.preview(true).content).profile).toMatchObject({ apiType: 'OpenAICompletion', baseUrl: 'http://127.0.0.1:19191/tool/junie/v1/chat/completions' });
-    expect(f.store.getSecret).not.toHaveBeenCalled();
-    f.binding.modelSelection = 'selected'; f.binding.modelIds = [];
-    expect(f.preview().content).toBe('');
   });
 
   it('does not silently bridge an unavailable direct source or invent a Messages profile', () => {
@@ -168,8 +154,8 @@ describe('Junie CLI and IDE custom profile configuration', () => {
     const history = f.store.getManagedState<any>(junieHistoryKey(f.targets.configPath), null);
     expect(history.beforeModel).toEqual({ present: true, value: 'previous-native' });
     f.apply(); expect(f.journals).toHaveLength(1);
-    f.binding.mode = 'aggregate'; f.apply();
-    expect(f.read(f.targets.profilePath)).toMatchObject({ id: f.model.alias, apiKey: 'SYNTHETIC_LOCAL_KEY' });
+    f.model.wireApi = 'chat-completions'; f.apply();
+    expect(f.read(f.targets.profilePath)).toMatchObject({ id: f.model.upstreamId, apiKey: 'SYNTHETIC_UPSTREAM_KEY', apiType: 'OpenAICompletion' });
     expect(f.read(f.targets.acpPath).agent_servers[JUNIE_ACP_NAME].env).not.toHaveProperty('API_KEY');
     f.restore();
     expect(f.read(f.targets.configPath)).toEqual(config);

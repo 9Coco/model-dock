@@ -1,7 +1,7 @@
 {
   "name": "model-dock",
-  "version": "0.4.41",
-  "description": "ModelDock — 配置一次，让模型连接你的工具。",
+  "version": "0.5.1",
+  "description": "ModelDock — 管理 API 密钥，同步客户端原生模型配置。",
   "license": "GPL-3.0-or-later",
   "author": {
     "name": "ModelDock contributors",
@@ -21,7 +21,7 @@
     "dev": "node scripts/dev.mjs",
     "dev:ui": "vite --host 127.0.0.1",
     "build:main": "node scripts/build-main.mjs",
-    "build": "npm run icons:generate && npm run typecheck && vite build && npm run build:main",
+    "build": "npm run icons:generate && npm run typecheck && vite build && npm run build:main && npm run verify:production",
     "icons:generate": "node scripts/generate-icons.mjs",
     "icons:verify": "node scripts/verify-exe-icon.mjs",
     "verify:production": "node scripts/verify-production-build.mjs",
@@ -33,19 +33,15 @@
     "dist:win": "node scripts/pack-windows.mjs --portable",
     "dist:linux": "npm run build && electron-builder --linux AppImage deb",
     "dist:deb": "npm run build && electron-builder --linux deb",
-    "test:network": "node scripts/run-python.mjs scripts/test-network.py",
-    "network:prepare": "node scripts/prepare-network.mjs",
-    "network:helper": "python3 scripts/build-network-helper.py",
-    "network:verify": "node scripts/verify-network.mjs",
-    "source:archive": "node scripts/run-python.mjs scripts/source-archive.py"
+    "source:archive": "node scripts/run-python.mjs scripts/source-archive.py",
+    "smoke:electron": "node scripts/smoke-electron.mjs"
   },
   "dependencies": {
     "@iarna/toml": "^2.2.5",
     "jsonc-parser": "^3.3.1",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "sql.js": "^1.14.2",
-    "yaml": "^2.8.2"
+    "sql.js": "^1.14.2"
   },
   "devDependencies": {
     "@electron/asar": "^3.4.1",
@@ -73,7 +69,9 @@
     },
     "files": [
       "dist/**/*",
-      "dist-electron/**/*",
+      "dist-electron/main.cjs",
+      "dist-electron/preload.cjs",
+      "dist-electron/runtime-build.json",
       "package.json"
     ],
     "asarUnpack": [
@@ -128,26 +126,6 @@
       {
         "from": "LICENSE-MIT",
         "to": "licenses/modeldock/LICENSE-MIT"
-      },
-      {
-        "from": "resources/flowbridge",
-        "to": "flowbridge",
-        "filter": [
-          "bridge.py",
-          "signal_core.py",
-          "LICENSE",
-          "manifest.json",
-          "linux/*.py",
-          "linux/*.md",
-          "linux/THIRD-PARTY-LICENSE-sing-box.txt",
-          "windows/*.py",
-          "windows/install-network.ps1",
-          "windows/network-payload.json",
-          "windows/THIRD-PARTY-NOTICES.md",
-          "termux/**/*",
-          "!**/test_*.py",
-          "!**/__pycache__/**"
-        ]
       }
     ],
     "win": {
@@ -176,14 +154,9 @@
         "libuuid1",
         "libsecret-1-0",
         "python3 (>= 3.10)",
-        "python3-secretstorage",
-        "iproute2",
-        "polkitd",
-        "pkexec",
-        "systemd"
+        "python3-secretstorage"
       ]
     },
-    "afterPack": "scripts/pack-network.cjs",
     "extends": "file:scripts/deb-package.cjs"
   }
 }

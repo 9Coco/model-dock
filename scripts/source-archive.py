@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Archive tracked/current source, never local profiles, dependencies or cores."""
+"""Archive tracked/current source, never local profiles, dependencies or download caches."""
 from pathlib import Path
 import hashlib,json,subprocess,zipfile
 root=Path(__file__).resolve().parent.parent

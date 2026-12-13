@@ -5,10 +5,6 @@ export interface AppSettings {
   launchAtLogin: boolean;
   startHidden: boolean;
   closeToTray: boolean;
-  autoStartGateway: boolean;
-  gatewayPort: number;
-  /** Empty uses system proxy rules; otherwise an explicitly selected local proxy. */
-  proxyUrl: string;
 }
 
 export interface SettingsSnapshot {
@@ -20,5 +16,5 @@ export interface SettingsSnapshot {
 }
 
 export const DEFAULT_SETTINGS: Readonly<AppSettings> = Object.freeze({
-  theme: 'light', launchAtLogin: false, startHidden: false, closeToTray: true, autoStartGateway: false, gatewayPort: 18181, proxyUrl: '',
+  theme: 'light', launchAtLogin: false, startHidden: false, closeToTray: true,
 });

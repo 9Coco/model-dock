@@ -13,33 +13,43 @@ describe('diagnostic operation classification excludes all credential and body f
   it('records unsupported model catalog separately from actual connection testing', () => {
     expect(diagnosticOperationResult('discoverModels', [providerId], { ok: false, errorCategory: 'unsupported', statusCode: 404, message: secret, models: [] }, 5)).toMatchObject({ level: 'warn', event: 'models.discovery', context: { outcome: 'unsupported', statusCode: 404, modelCount: 0 } });
   });
-  it('records only recognized auth stages and categories, never user codes, verification URLs or tokens', () => {
-    const value = diagnosticOperationResult('authProgress', [providerId], { providerId, state: 'error', stage: 'token-exchange', category: 'authentication', statusCode: 401, userCode: secret, verificationUri: `https://example.test/?token=${secret}`, message: secret, accessToken: secret }, 8);
-    expect(value).toMatchObject({ event: 'auth.progress', level: 'warn', context: { stage: 'token-exchange', outcome: 'authentication' } });
-    expect(JSON.stringify(value)).not.toContain(secret);
-    expect(diagnosticOperationResult('authProgress', [providerId], { providerId, state: 'pending', stage: secret }, 1)?.context.stage).toBeUndefined();
+  it('uses only allowed metadata for BYOK provider saves and authentication errors', () => {
+    const saved = diagnosticOperationResult('saveProvider', [{ name: secret, apiKey: secret }], { id: providerId, note: secret, apiKey: secret }, 2);
+    expect(saved).toEqual({ level: 'info', event: 'provider.save', context: { operation: 'saveProvider', providerId, outcome: 'success', durationMs: 2 } });
+    const failure = diagnosticOperationResult('testProvider', [providerId], { ok: false, statusCode: 401, outcome: 'authentication', wireApi: 'messages', message: secret }, 3);
+    expect(failure).toMatchObject({ event: 'connection.result', level: 'warn', context: { statusCode: 401, wireApi: 'messages', outcome: 'authentication' } });
+    expect(JSON.stringify(failure)).not.toContain(secret);
   });
-  it('distinguishes quota stale/error results from Promise success', () => {
-    expect(diagnosticOperationResult('refreshAccountUsage', ['copilot:42'], { usage: { status: 'stale', message: secret, windows: [{ token: secret }] } }, 2)).toMatchObject({ level: 'warn', event: 'account.refresh', context: { outcome: 'stale' } });
+  it('does not record file contents or keys returned by configuration operations', () => {
+    for (const name of ['previewConfig', 'exportConfig', 'applyConfig', 'restoreOfficialConfig', 'undoToolSync'] as const) {
+      const result = diagnosticOperationResult(name, ['copilot-cli'], { content: secret, modelId: secret, apiKey: secret }, 3);
+      expect(result?.context).toEqual({ operation: name, toolId: 'copilot-cli', durationMs: 3, outcome: 'success' });
+    }
   });
   it('ignores diagnostic queries, exports and credential copy operations to prevent loops', () => {
-    for (const name of ['queryDiagnostics', 'diagnosticsText', 'exportDiagnostics', 'openDiagnosticsDir', 'copyText', 'copyGatewayKey', 'copyConnectionKey', 'copyProviderKey', 'revealProviderKey', 'revealGatewayKey'] as const) {
+    for (const name of ['queryDiagnostics', 'diagnosticsText', 'exportDiagnostics', 'openDiagnosticsDir', 'copyText', 'copyConnectionKey', 'copyProviderKey', 'revealProviderKey'] as const) {
       expect(ignoresDiagnosticOperation(name)).toBe(true);
       expect(diagnosticOperationResult(name, [secret], secret, 2)).toBeUndefined();
     }
     expect(isQuietDiagnosticOperation('snapshot')).toBe(true);
     expect(diagnosticOperationResult('snapshot', [], { providers: [{ apiKey: secret }] }, 2)).toBeUndefined();
   });
-  it('omits a removed tool from current operation metadata while retaining supported tools', () => {
-    expect(diagnosticOperationContext('applyConfig', ['trae'])).toEqual({ operation: 'applyConfig' });
-    expect(diagnosticOperationContext('saveBinding', [{ id: 'trae' }])).toEqual({ operation: 'saveBinding' });
+  it.each(['trae', 'dsh', 'air', 'webstorm', 'rider'])('omits retired tool %s while retaining supported tools', retired => {
+    expect(diagnosticOperationContext('applyConfig', [retired])).toEqual({ operation: 'applyConfig' });
+    expect(diagnosticOperationContext('saveBinding', [{ id: retired }])).toEqual({ operation: 'saveBinding' });
     expect(diagnosticOperationContext('applyConfig', ['codex'])).toEqual({ operation: 'applyConfig', toolId: 'codex' });
+  });
+  it('drops unsupported operation names from old IPC calls', () => {
+    for (const retired of ['startGateway', 'beginCopilotLogin', 'connectNetwork', secret]) {
+      expect(diagnosticOperationContext(retired as never, [secret])).toEqual({});
+      expect(diagnosticOperationResult(retired as never, [secret], { apiKey: secret }, 5)).toBeUndefined();
+    }
   });
   it('never incorporates unvalidated object identifiers or upstream configuration', () => {
     expect(diagnosticOperationContext('saveProvider', [{ id: secret, name: secret, baseUrl: `https://${secret}.example.test`, apiKey: secret }])).toEqual({ operation: 'saveProvider', providerId: undefined });
     expect(diagnosticOperationResult('applyConfig', ['opencode'], { filename: secret, content: secret }, 4)).toMatchObject({ event: 'config.apply', context: { toolId: 'opencode', outcome: 'success' } });
-    const synced = diagnosticOperationResult('syncVsCodeConfig', [], { location: secret, proxyStatus: secret, proxyOnly: true }, 4);
-    expect(synced).toMatchObject({ event: 'config.apply', context: { operation: 'syncVsCodeConfig', toolId: 'vscode', outcome: 'success' } });
+    const synced = diagnosticOperationResult('applyConfig', ['vscode'], secret, 4);
+    expect(synced).toMatchObject({ event: 'config.apply', context: { operation: 'applyConfig', toolId: 'vscode', outcome: 'success' } });
     expect(JSON.stringify(synced)).not.toContain(secret);
   });
 });

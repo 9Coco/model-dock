@@ -26,7 +26,7 @@ const autostart = () => join(fixture, 'config', 'autostart', 'model-dock.desktop
 const legacyAutostart = () => join(fixture, 'config', 'autostart', 'modeldock.desktop');
 const migrationStage = () => `${legacyAutostart()}.migration`;
 function legacyStartup() {
-  linux().save({ launchAtLogin: true, startHidden: true, theme: 'dark', gatewayPort: 25000 });
+  linux().save({ launchAtLogin: true, startHidden: true, theme: 'dark' });
   renameSync(autostart(), legacyAutostart());
   const saved = store.values.get('app.settings') as { version: 1; settings: AppSettings; linuxAutostart: { path: string; content: string } };
   saved.linuxAutostart.path = legacyAutostart();
@@ -41,59 +41,26 @@ function loginFixture() {
 }
 
 describe('application settings', () => {
-  it('normalizes and persists a local proxy while retaining unrelated settings and OS startup state', () => {
+  it.each([{ proxyUrl: 'http://127.0.0.1:20081', autoStartGateway: true, gatewayPort: 18181 },
+    { proxyUrl: 'invalid', autoStartGateway: 'yes', gatewayPort: -1 }])('ignores retired network preferences on disk and drops them only on explicit save', legacy => {
+    const old = { version: 1, settings: { ...DEFAULT_SETTINGS, ...legacy, theme: 'dark', startHidden: true } };
+    store.values.set('app.settings', old);
     const login = loginFixture(), manager = windows(login);
-    manager.save({ theme: 'dark', startHidden: true });
-    const saved = manager.save({ proxyUrl: ' HTTP://LOCALHOST:20081/ ' });
-    expect(saved.settings).toMatchObject({ proxyUrl: 'http://localhost:20081', theme: 'dark', startHidden: true });
-    expect(windows(login).get().settings).toEqual(saved.settings);
-    expect(login.setLoginItemSettings).not.toHaveBeenCalled();
-    const writes = store.writes;
-    expect(() => manager.save({ proxyUrl: 'http://remote.example:8080' })).toThrow('代理地址');
-    expect(store.writes).toBe(writes);
-    expect(manager.get().settings).toEqual(saved.settings);
-    expect(manager.save({ proxyUrl: '' }).settings.proxyUrl).toBe('');
-  });
-  it('loads older settings as system networking without silently saving a new proxy', () => {
-    const { proxyUrl: _proxy, ...older } = DEFAULT_SETTINGS;
-    store.values.set('app.settings', { version: 1, settings: { ...older, theme: 'dark' } });
-    expect(linux().get().settings).toMatchObject({ proxyUrl: '', theme: 'dark' });
+    expect(manager.get().settings).toEqual({ ...DEFAULT_SETTINGS, theme: 'dark', startHidden: true });
+    expect(linux().get().settings).toEqual(manager.get().settings);
     expect(store.writes).toBe(0);
-  });
-  it('keeps legacy startup behavior while merging gateway defaults without writing or changing OS startup', () => {
-    const { autoStartGateway: _autoStartGateway, gatewayPort: _gatewayPort, ...older } = DEFAULT_SETTINGS;
-    const legacy = { version: 1, settings: { ...older, theme: 'dark', launchAtLogin: true } };
-    store.values.set('app.settings', legacy);
-    const login = loginFixture();
-    expect(windows(login).get().settings).toMatchObject({ theme: 'dark', launchAtLogin: true, autoStartGateway: false, gatewayPort: 18181 });
-    expect(store.values.get('app.settings')).toEqual(legacy);
-    expect(store.writes).toBe(0);
+    expect(store.values.get('app.settings')).toEqual(old);
+    const saved = manager.save({ closeToTray: false });
+    expect(saved.settings).toEqual({ ...DEFAULT_SETTINGS, theme: 'dark', startHidden: true, closeToTray: false });
+    expect(store.values.get('app.settings')).toEqual({ version: 1, settings: saved.settings });
     expect(login.setLoginItemSettings).not.toHaveBeenCalled();
     expect(existsSync(autostart())).toBe(false);
   });
-  it('persists gateway preferences independently of Windows and Linux login startup', () => {
+  it.each(['proxyUrl', 'gatewayPort', 'autoStartGateway'])('rejects a retired %s patch before changing OS login preferences', name => {
     const login = loginFixture(), manager = windows(login);
-    const saved = manager.save({ autoStartGateway: true, gatewayPort: 25000 });
-    expect(windows(login).get().settings).toEqual(saved.settings);
-    expect(saved.settings).toMatchObject({ autoStartGateway: true, gatewayPort: 25000, launchAtLogin: false });
+    expect(() => manager.save({ launchAtLogin: true, [name]: true })).toThrow('设置字段无效');
     expect(login.setLoginItemSettings).not.toHaveBeenCalled();
-    mkdirSync(join(autostart(), '..'), { recursive: true });
-    writeFileSync(autostart(), 'foreign startup');
-    expect(linux().save({ autoStartGateway: false, gatewayPort: 25001 }).settings).toMatchObject({ autoStartGateway: false, gatewayPort: 25001 });
-    expect(readFileSync(autostart(), 'utf8')).toBe('foreign startup');
-  });
-  it('rejects invalid gateway ports and switches before persistence or OS startup changes', () => {
-    const login = loginFixture(), manager = windows(login);
-    for (const gatewayPort of [0, 1023, 65536, 18181.5, NaN, Infinity, '18181', null, undefined]) {
-      expect(() => manager.save({ gatewayPort } as never)).toThrow('端口');
-    }
-    expect(() => manager.save({ autoStartGateway: 'true' } as never)).toThrow('布尔值');
     expect(store.writes).toBe(0);
-    expect(login.setLoginItemSettings).not.toHaveBeenCalled();
-    expect(manager.save({ gatewayPort: 1024 }).settings.gatewayPort).toBe(1024);
-    expect(manager.save({ gatewayPort: 65535 }).settings.gatewayPort).toBe(65535);
-    store.values.set('app.settings', { version: 1, settings: { ...DEFAULT_SETTINGS, gatewayPort: 1023 } });
-    expect(() => windows(login)).toThrow('端口');
   });
   it('reads defaults without registering startup or creating OS files', () => {
     const login = loginFixture(), manager = windows(login);
@@ -117,7 +84,7 @@ describe('application settings', () => {
     expect(existsSync(autostart())).toBe(false);
   });
   it.each(['powershell', 'konsole', 'retired-custom-terminal'])('ignores obsolete persisted terminal preference %s without changing retained settings or startup', (terminal) => {
-    const settings: AppSettings = { ...DEFAULT_SETTINGS, theme: 'dark', startHidden: true, closeToTray: false, autoStartGateway: true, gatewayPort: 25000, proxyUrl: 'http://localhost:20081' };
+    const settings: AppSettings = { ...DEFAULT_SETTINGS, theme: 'dark', startHidden: true, closeToTray: false };
     const legacy = { version: 1, settings: { ...settings, terminal } };
     store.values.set('app.settings', legacy);
     const login = loginFixture(), manager = windows(login);
@@ -411,11 +378,11 @@ describe('application settings', () => {
     const codec = { encrypt: (value: string) => Buffer.from(value).toString('base64'), decrypt: (value: string) => Buffer.from(value, 'base64').toString() };
     const database = await Store.create(directory, codec);
     const options = { platform: 'linux' as const, homeDir: fixture, execPath: '/opt/ModelDock', isPackaged: true };
-    new SettingsManager(database, options).save({ theme: 'dark', startHidden: true, autoStartGateway: true, gatewayPort: 25000 });
+    new SettingsManager(database, options).save({ theme: 'dark', startHidden: true });
     database.close();
     expect(readFileSync(join(directory, 'modeldock.sqlite')).includes(Buffer.from('"theme":"dark"'))).toBe(false);
     const reopened = await Store.create(directory, codec);
-    expect(new SettingsManager(reopened, options).get().settings).toMatchObject({ theme: 'dark', startHidden: true, autoStartGateway: true, gatewayPort: 25000 });
+    expect(new SettingsManager(reopened, options).get().settings).toMatchObject({ theme: 'dark', startHidden: true });
     expect(existsSync(join(fixture, '.config', 'autostart', 'model-dock.desktop'))).toBe(false);
     reopened.close();
   });

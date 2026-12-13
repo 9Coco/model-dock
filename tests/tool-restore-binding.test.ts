@@ -3,7 +3,7 @@ import type { ToolBinding } from '../src/shared/types';
 import { restoreToolBinding } from '../src/main/tool-restore-binding';
 
 function fixture() {
-  let binding: ToolBinding = { id: 'codex', name: 'Codex', enabled: true, mode: 'aggregate', providerIds: ['source'], modelIds: ['model'], modelSelection: 'selected', defaultModelId: 'model', note: 'retain' };
+  let binding: ToolBinding = { id: 'codex', name: 'Codex', enabled: true, mode: 'direct', providerIds: ['source'], modelIds: ['model'], modelSelection: 'selected', defaultModelId: 'model', note: 'retain' };
   const backups: unknown[] = [];
   const store = {
     listBindings: () => [structuredClone(binding)],
